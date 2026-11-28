@@ -66,6 +66,7 @@ from e2e.sim.wine import (
     parse_window_geometry,
     parse_window_title,
     png_problem,
+    point_inside,
     read_device_display_name,
     read_device_keys,
     read_device_runtime_version,
@@ -79,6 +80,8 @@ from e2e.sim.wine import (
     update_ini,
     vk_to_keysym,
     window_point,
+    wine_60_push_hint,
+    wine_version,
     WineSimulatorDriver,
     xdotool_click_only_command,
     xdotool_focus_commands,
@@ -2900,6 +2903,31 @@ def test_probe_menus_reports_the_popup_it_finds(
     assert "menu probe step" in log
 
 
+def test_wine_version_is_none_when_wine_is_absent() -> None:
+    assert wine_version("/nonexistent/wine") is None
+
+
+def test_point_inside_uses_the_window_rectangle() -> None:
+    geometry = {"x": 0, "y": 0, "width": 446, "height": 700}
+    assert point_inside(geometry, 2, 2)
+    assert point_inside(geometry, 445, 699)
+    assert not point_inside(geometry, 446, 2)
+    assert not point_inside(geometry, 2, 700)
+    assert not point_inside({}, 0, 0)
+
+
+def test_wine_6_is_diagnosed_as_a_push_failure() -> None:
+    """The measured 22.04 result must read as Wine's limit, not an app defect."""
+    hint = wine_60_push_hint("wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
+    assert "no console output" in hint
+    assert "device area stays black" in hint
+    assert "--driver native" in hint
+    assert "Do not read this as an app or PRG defect" in hint
+    # Any other Wine build reports nothing extra.
+    assert wine_60_push_hint("wine-9.0") == ""
+    assert wine_60_push_hint(None) == ""
+
+
 def test_probe_menus_reports_a_silent_menu_bar_without_raising(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2913,8 +2941,8 @@ def test_probe_menus_reports_a_silent_menu_bar_without_raising(
 
     assert report.opened is False
     assert report.steps, "every candidate point is recorded"
-    assert "does not take synthetic clicks on its menu bar" in report.verdict()
-    assert "restart-in-mode remains the documented capability" in report.verdict()
+    assert "inconclusive, not proof" in report.verdict()
+    assert "native driver" in report.verdict()
 
 
 def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
