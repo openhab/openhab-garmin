@@ -1434,7 +1434,7 @@ children is recreated during the session, so **identity cannot distinguish it fr
 popup**.
 
 What distinguishes them is the baseline each action takes for itself. "Opened by
-this action" now means *viewable now and not in the viewable set recorded
+this action" now means _viewable now and not in the viewable set recorded
 immediately before this action sent a key* - the same predicate at entry and at
 exit, which excludes the simulator's children, any recreated child and any leftover
 popup by construction. The startup snapshot remains only for the log and for the
