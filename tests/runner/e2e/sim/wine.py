@@ -3074,13 +3074,27 @@ class WineSimulatorDriver(SimulatorDriver):
                 f"screenshot, or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
             )
 
+    def _press_point(self, key: "SimulatorKey") -> Tuple[int, int]:
+        """The screen point for a declared hit area.
+
+        `simulator.json` declares `keys[].location` in **window pixels** (see
+        :class:`ScreenRect`), which is why `fenix7` has `onSelect` at `x=356` beside
+        a 260-wide canvas: those are bezel buttons, not screen points. Wine's window
+        sits at the origin, so window and screen coordinates coincide there; a
+        driver with a window manager overrides this to translate.
+        """
+        return self._mapper().point(key.location)
+
+    def _press_point_source(self) -> str:
+        """How the press point was derived, for the log."""
+        return self._mapper().source
+
     def _click_declared_key(
         self, window: str, key: SimulatorKey, count: int, hold: bool = False
     ) -> None:
         geometry = self._geometry(window)
         self._prepare_press_frame(window, geometry)
-        mapper = self._mapper()
-        x, y = mapper.point(key.location)
+        x, y = self._press_point(key)
         self._validate_press_point(window, geometry, x, y, key)
         for _ in range(max(1, int(count))):
             if key.is_hold or hold:
@@ -3099,7 +3113,8 @@ class WineSimulatorDriver(SimulatorDriver):
         )
         self._record(
             f"press {key.button.value} x{count} -> clicked {key.describe()} at "
-            f"window ({x},{y}) in simulator window {window} ({mapper.source}); "
+            f"window ({x},{y}) in simulator window {window} "
+            f"({self._press_point_source()}); "
             "the pointer was verified over that window before the button went down"
         )
 

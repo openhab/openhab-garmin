@@ -1413,6 +1413,47 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
+### Declared hit areas are in window pixels, not screen pixels
+
+Measured at `e03b878`: `ble-offline` reached the offline-command press and failed
+with
+
+```text
+the declared ENTER via onSelect at 356,145 44x69 maps to screen (757,513),
+which is inside the window but outside the canvas
+```
+
+`356` cannot be inside a 260-wide canvas at any offset, and the device definition
+already says why. `fenix7` declares its keys as
+
+```json
+{"behavior": "onSelect", "id": "enter", "location": {"x": 356, "y": 145, "width": 44, "height": 69}}
+{"behavior": "nextPage", "id": "down",  "location": {"x": 21,  "y": 336, "width": 44, "height": 69}}
+{"behavior": "onBack",   "id": "esc",   "location": {"x": 356, "y": 336, "width": 44, "height": 69}}
+```
+
+`x=1`, `x=21` and `x=356` in a window a little over 400 wide are the **bezel button
+columns**, and `ScreenRect` is documented as "the watch screen inside the simulator
+window, **in window pixels**". So `keys[].location` and `display.location` share the
+window's coordinate space, and a physical button legitimately sits **outside** the
+canvas: the screen is the region between the button columns.
+
+Wine never had to know this because its window sits at the origin, so window and
+screen coordinates coincide. On native the window is at `+380+243`, so:
+
+- `_press_point()` maps a declared hit area as **window origin + declared location**:
+  `onSelect` at `(356,145)` becomes `(736,388)`, with no scale and no canvas
+  involvement. `(757,513)` was the previous version's attempt to place the key space
+  onto the canvas: right idea for a tap, wrong space for a button;
+- validation bounds the press to the **window**, not the canvas. Requiring the
+  canvas was the defect that failed this press;
+- the space is logged once: `hit-area space: window pixels; screen = window origin
+  + declared location. ENTER via onSelect at 356,145 44x69 -> screen (736,388) …
+  a bezel button legitimately sits outside the canvas.`
+
+`tap(x, y)` is different and unchanged: its coordinates are device screen
+coordinates, so it maps through the measured canvas.
+
 ### One predicate for both ends of a menu action
 
 Measured at `7078b94`: both scenarios got through the menu and the transition and
@@ -1447,6 +1488,22 @@ menu exit: 5 child window(s), 3 in baseline, 1 opened by this action [5000001], 
 
 so a failure now says at a glance whether it is a real leak or a baseline mistake -
 the distinction three rounds of this bug turned on.
+
+**And the retry loop must not lose a late popup.** Measured at `e03b878`: the action
+baseline was `0 viewable`, attempt 1 reported `3 viewable before, 0 newly viewable`,
+and the label read then found the whole strip inked - so the tap _had_ opened the
+menu, just not by the time that attempt's own check ran (a GTK popup is rasterised
+on llvmpipe). The `Escape` between attempts then destroyed the evidence, and attempt
+2 re-baselined on the popup. The loop therefore
+
+- takes the action baseline **once** and compares every attempt against it,
+- checks for an already-open menu **before** sending each attempt's key and credits
+  the previous attempt if one is there,
+- takes one final look after the poll before deciding, and only then resets with
+  `Escape`,
+- polls for `MENU_OPEN_TIMEOUT_S` (3 s) in 100 ms steps, and logs each attempt
+  against the action baseline: `attempt 1 (tap): 16 child window(s), 3 viewable at
+  action baseline, 6 viewable now, 0 newly viewable (none)`.
 
 ### The leak guard must know the simulator's own windows
 

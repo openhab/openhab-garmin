@@ -135,12 +135,15 @@ ENV_NATIVE_SCREEN_RECT = "E2E_NATIVE_SCREEN_RECT"
 MENU_CLOSE_ATTEMPTS = 3
 MENU_CLOSE_TIMEOUT_S = 2.0
 
-#: How many times the Settings mnemonic is sent before the menu is declared not
-#: to have opened, and how long each attempt waits for a viewable popup. The
+#: How many times the Settings action is tried before the menu is declared not to
+#: have opened, and how long each attempt waits for a viewable popup. The
 #: accelerator is unreliable without a window manager, so it is retried rather
-#: than trusted, and no arrow is ever sent into a menu that is not open.
+#: than trusted, and no arrow is ever sent into a menu that is not open. The wait
+#: polls in 100 ms steps up to this bound because the popup is rasterised on a
+#: software renderer: measured at `e03b878`, a tap that *did* open the menu was
+#: still not viewable when its own check ran.
 MENU_OPEN_ATTEMPTS = 3
-MENU_OPEN_TIMEOUT_S = 2.0
+MENU_OPEN_TIMEOUT_S = 3.0
 
 #: How the mnemonic is sent, cycled per attempt: a single ``key`` tap, then Alt
 #: held around the letter, then a **mouse click on the ``Settings`` label**. The
@@ -426,6 +429,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: treated as a leak (measured at `17d4fec`: three of them, present before
         #: the app was pushed).
         self._permanent_windows: Optional[List[int]] = None
+        #: The window origin the current press is computed against, read fresh in
+        #: ``_prepare_press_frame``.
+        self._press_origin: Optional[Tuple[int, int]] = None
+        self._hit_area_space_logged = False
 
     # -- capability probe --------------------------------------------------
     @classmethod
@@ -1211,6 +1218,26 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         last_state = "no attempt was made"
         for attempt in range(1, MENU_OPEN_ATTEMPTS + 1):
+            # Before sending another key: is the menu already open? A tap that
+            # opened it may have become viewable only after that attempt's own
+            # check - measured at `e03b878`, where attempt 2 found `3 viewable`
+            # and the label read proved the popup was there. Checking first makes
+            # the late appearance success instead of a retry, and keeps the
+            # single action baseline intact.
+            already = self._viewable_menu_windows(baseline, quiet=True)
+            if already:
+                if attempt == 1:
+                    raise DriverError(
+                        "a popup was already viewable before the first key, which "
+                        f"the entry cleanup should have prevented: {already}.\n"
+                        f"{self._menu_state(baseline)}"
+                    )
+                self._record(
+                    f"menu was already open before attempt {attempt}: viewable "
+                    f"window(s) {already}; the previous attempt did open it after "
+                    "its own check"
+                )
+                return MENU_OPEN_VARIANTS[(attempt - 2) % len(MENU_OPEN_VARIANTS)], attempt - 1
             variant = MENU_OPEN_VARIANTS[(attempt - 1) % len(MENU_OPEN_VARIANTS)]
             self._focus_window(window)
             try:
@@ -1228,6 +1255,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 self._record(f"the menu could not be opened, {last_state}; retrying")
                 continue
             opened = self._wait_for_viewable_new(window, baseline, MENU_OPEN_TIMEOUT_S)
+            if not opened:
+                # One last look before deciding: the poll may have ended a
+                # rasterisation step short of the window being mapped.
+                opened = self._viewable_menu_windows(baseline)
             if opened:
                 self._record(
                     f"menu opened by {variant} on attempt {attempt}: "
@@ -1238,6 +1269,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 f"attempt {attempt} ({variant}): {self._menu_state(baseline)}"
             )
             self._record(f"the menu did not open, {last_state}; retrying")
+            # Reset only after the check has failed twice (poll and final look):
+            # an Escape here is what destroyed the evidence of a late popup in the
+            # `e03b878` run. It is still needed for a half-open menu.
             self._run(
                 xdotool_key_command("Escape", 1), action="reset the menu state"
             )
@@ -1488,6 +1522,53 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return f"menu closed after {closed} Escape(s)"
 
     # -- input after the simulator's own menu ------------------------------
+    def _press_point(self, key) -> Tuple[int, int]:  # noqa: ANN001
+        """A declared hit area is in **window** pixels: add the window origin.
+
+        Measured at `e03b878`: `onSelect` for `fenix7` is declared at `x=356` beside
+        a 260x260 canvas at `+77+146`, so it cannot be a screen point - it is a bezel
+        button, and the definitions put every button in the window's own space
+        (`nextPage` at `x=21`, `onBack` at `x=356`). Wine sits at the origin, which
+        is why this never mattered there; under a WM the window origin must be
+        added, and **nothing else**.
+
+        The measured canvas is deliberately not involved: scaling or offsetting the
+        key space onto the canvas would move a bezel button into the watch face and
+        produced `(757,513)` for a press that belongs at `(736,388)`.
+        """
+        origin = self._press_origin or (0, 0)
+        point = (origin[0] + key.location.x, origin[1] + key.location.y)
+        self._record_hit_area_space(point, key)
+        return point
+
+    def _press_point_source(self) -> str:
+        """How the press point was derived, for the log."""
+        return "window pixels + window origin"
+
+    def _record_hit_area_space(self, point: Tuple[int, int], key) -> None:  # noqa: ANN001
+        if self._hit_area_space_logged:
+            return
+        self._hit_area_space_logged = True
+        display = getattr(self._definition, "display", None)
+        rect = self._detected_screen_rect
+        self._record(
+            "hit-area space: window pixels; screen = window origin "
+            f"{self._press_origin or (0, 0)} + declared location. {key.describe()} "
+            f"-> screen {point}. Canvas "
+            + (
+                f"{rect.width}x{rect.height} at +{rect.x}+{rect.y}"
+                if rect is not None
+                else "not measured yet"
+            )
+            + (
+                f", declared display.location +{display.x}+{display.y} "
+                f"{display.width}x{display.height}"
+                if display is not None
+                else ""
+            )
+            + "; a bezel button legitimately sits outside the canvas."
+        )
+
     def _screen_rect_hint(self) -> str:
         """Name the measured canvas when a press maps outside the window.
 
@@ -1528,6 +1609,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
           the WM placed or moved cannot leave a stale offset behind.
         """
         origin = (geometry.get("x", 0), geometry.get("y", 0))
+        self._press_origin = origin
         rect = self._detected_screen_rect
         display = getattr(self._definition, "display", None)
         if rect is None and display is not None:
@@ -1566,21 +1648,25 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _validate_press_point(
         self, window: str, geometry: dict, x: int, y: int, key  # noqa: ANN001
     ) -> None:
-        """Check a press point in screen coordinates, and say what the frames are.
+        """Check a declared hit area in screen coordinates, and say what the frames are.
 
-        One frame: the mapper produces screen coordinates (``_prepare_press_frame``
-        guarantees it), the pointer is moved absolutely, and the window is compared
-        as its **screen rectangle**. The window-relative point is derived only for
-        the log line, so a reader sees
-        ``device (21,336) -> window (43,370) -> screen (423,613)`` and can tell
-        which frame was compared to which.
+        One frame: ``_press_point`` produces screen coordinates (window origin plus
+        the declared location), the pointer is moved absolutely, and the window is
+        compared as its **screen rectangle**. The window-relative point is derived
+        only for the log line.
+
+        The canvas is **not** a requirement: `simulator.json` puts physical buttons
+        in window pixels - `fenix7` declares `onSelect` at `x=356`, `nextPage` at
+        `x=21`, `onBack` at `x=356`, beside a 260x260 screen - so a bezel button
+        legitimately sits outside the watch face. Requiring the canvas rejected a
+        valid press at `e03b878`; the window is the correct bound.
         """
         origin = (geometry.get("x", 0), geometry.get("y", 0))
         width, height = geometry.get("width", 0), geometry.get("height", 0)
         device = key.location
         frames = (
-            f"press point: device ({device.x},{device.y}) -> window "
-            f"({x - origin[0]},{y - origin[1]}) -> screen ({x},{y}); window "
+            f"press point: declared ({device.x},{device.y}) in window pixels -> "
+            f"window ({x - origin[0]},{y - origin[1]}) -> screen ({x},{y}); window "
             f"{width}x{height} at +{origin[0]}+{origin[1]}"
         )
         rect = self._detected_screen_rect
@@ -1598,20 +1684,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 f"the window at +{origin[0]}+{origin[1]} {width}x{height}.\n"
                 f"{frames}\n"
                 + self._screen_rect_hint()
-                + f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height from a screenshot, "
+                + "Declared hit areas are in window pixels, so this means the "
+                "definition and the window size disagree rather than that the "
+                "canvas is wrong.\n"
+                f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height from a screenshot, "
                 f"or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
-            )
-        if rect is not None and not (
-            rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height
-        ):
-            raise DriverError(
-                f"the declared {key.describe()} maps to screen ({x},{y}), which is "
-                f"inside the window but outside the canvas.\n"
-                f"{frames}\n"
-                "A press outside the device screen cannot reach the app. Check "
-                "`canvas detection round` and `device canvas agreed on round` in "
-                f"logs/driver.log, or pin "
-                f"{ENV_NATIVE_SCREEN_RECT}=x,y,width,height."
             )
 
     def _menu_baseline(self) -> List[int]:

@@ -455,7 +455,9 @@ def test_a_popup_that_survives_entry_cleanup_names_itself(
     assert "takes the keyboard grab" in message
 
 
-def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at):
+def _mouse_press_driver(
+    tmp_path: Path, monkeypatch, *, canvas: tuple, press_point: tuple
+):
     """A native driver wired for a real `press(..., mechanism="mouse")` call.
 
     The launch path presses with the mouse, so this is the route a `NameError`
@@ -467,7 +469,9 @@ def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at)
     driver = create_driver("native", layout=_layout(tmp_path))
     declared = SimulatorKey(
         button=Button.ENTER,
-        location=ScreenRect(x=356, y=145, width=44, height=69),
+        location=ScreenRect(
+            x=press_point[0], y=press_point[1], width=44, height=69
+        ),
         source="onSelect",
     )
 
@@ -480,7 +484,8 @@ def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at)
         screen_height = 260
 
     class _Definition:
-        display = None
+        # Declared hit areas are window pixels; fenix7 puts onSelect at x=356.
+        display = ScreenRect(x=77, y=146, width=260, height=260)
 
         def key_for(self, button):  # noqa: ANN001
             return declared if button is Button.ENTER else None
@@ -497,16 +502,7 @@ def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at)
     driver._detected_screen_rect = ScreenRect(
         x=canvas[0], y=canvas[1], width=260, height=260
     )
-    driver._canvas_offset = (77, 135)
-    driver._mapper = lambda: type(
-        "Mapper",
-        (),
-        {
-            "point": lambda self, location: press_at,
-            "source": "test",
-            "display": None,
-        },
-    )()
+    driver._canvas_offset = (77, 146)
     driver._log_path = tmp_path / "driver.log"
     driver._log = [].append
 
@@ -526,16 +522,19 @@ def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at)
 def test_a_mouse_press_reaches_the_frame_helpers(tmp_path: Path, monkeypatch) -> None:
     """The regression: `press(ENTER, mechanism="mouse")` died with a NameError."""
     driver, commands = _mouse_press_driver(
-        tmp_path, monkeypatch, canvas=(457, 378), press_at=(500, 420)
+        tmp_path, monkeypatch, canvas=(457, 389), press_point=(356, 145)
     )
 
-    driver.press(__import__("e2e.sim.wine", fromlist=["Button"]).Button.ENTER, mechanism="mouse")
+    driver.press(
+        __import__("e2e.sim.wine", fromlist=["Button"]).Button.ENTER, mechanism="mouse"
+    )
 
-    assert any("xdotool click" in command for command in commands) or any(
-        "click" in command for command in commands
-    ), commands
+    assert any("click" in command for command in commands), commands
     assert driver._last_press is not None
     assert driver._last_press.mechanism == "mouse"
+    assert "(736,388)" in driver._last_press.detail, (
+        "a bezel button is window pixels plus the window origin"
+    )
 
 
 def test_a_mouse_press_outside_the_window_names_the_keysym_override(
@@ -544,10 +543,11 @@ def test_a_mouse_press_outside_the_window_names_the_keysym_override(
     """The branch that used an undefined name: the message must build.
 
     A `NameError` inside a failure message only fires when that message is built,
-    which is why 1032 passing tests did not see it. This drives the branch.
+    which is why 1032 passing tests did not see it. This drives the branch with a
+    declared location that lands outside the window.
     """
     driver, _ = _mouse_press_driver(
-        tmp_path, monkeypatch, canvas=(457, 378), press_at=(900, 900)
+        tmp_path, monkeypatch, canvas=(457, 389), press_point=(500, 500)
     )
 
     with pytest.raises(DriverError) as error:
@@ -622,6 +622,106 @@ def test_an_unchanged_visible_set_passes_the_exit_guard(
     assert "menu exit: 4 child window(s), 3 in baseline, 0 opened by this action" in log
 
 
+def test_a_popup_that_appears_after_attempt_1s_check_is_not_lost(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `e03b878`: `0 viewable` baseline, then `3 viewable, 0 newly`.
+
+    The tap of attempt 1 opened the menu, but the popup was still being rasterised
+    when that attempt's own check ran; attempt 2 then re-baselined on it and read
+    `0 newly viewable`, and the `Escape` between attempts destroyed the evidence.
+    Attempt 2 must therefore see it against the **action** baseline and succeed.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    state = {"open": False, "checks": 0, "tap_at": None}
+    popup = 5000001
+
+    def children():  # noqa: ANN202
+        # The popup becomes viewable one children-query after the key is sent: the
+        # llvmpipe rasterisation delay, modelled deterministically.
+        state["checks"] += 1
+        if state["tap_at"] is not None and state["checks"] - state["tap_at"] >= 1:
+            state["open"] = True
+        return [1, 4194318, 4194412, 4194720] + ([popup] if state["open"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xdotool" and "key" in command and "alt" in " ".join(command):
+            state["tap_at"] = state["checks"]
+        if command[0] == "xwininfo":
+            window = int(command[2])
+            return _Completed(0, VIEWABLE if window == popup and state["open"] else "")
+        return _Completed(0, "")
+
+    driver._children_ids = children
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+    # No polling at all, so the *final look* is what catches the late popup: that
+    # is the second shape of the `e03b878` race, where the check one instant too
+    # early was the whole difference.
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+
+    # The action baseline: the simulator's own windows, no popup.
+    baseline = [4194318, 4194412, 4194720]
+    variant, attempt = driver._open_menu("2097164", baseline, "alt+s")
+
+    assert variant == "tap", "attempt 1's tap is what opened it"
+    assert attempt == 1, "the late appearance is credited to the attempt that caused it"
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "menu opened by tap on attempt 1" in log
+    assert f"viewable window(s) [{popup}]" in log
+    assert "the menu did not open" not in log, "no attempt was wasted"
+
+
+def test_an_already_open_menu_before_attempt_2_is_accepted(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A second shape of the same race: the popup is mapped between attempts."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    popup = 5000001
+    opened = {"done": False}
+
+    def children():  # noqa: ANN202
+        return [1, 4194318] + ([popup] if opened["done"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            window = int(command[2])
+            return _Completed(0, VIEWABLE if window == popup and opened["done"] else "")
+        if command[0] == "xdotool" and "Escape" in command:
+            # The escape between attempts does not close it: the popup is mapped
+            # after that point, so the next attempt's pre-check must find it.
+            opened["done"] = True
+        return _Completed(0, "")
+
+    driver._children_ids = children
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        driver, "_menu_bar_point", lambda window: (40, 12)
+    )  # the click variant must not be reached
+
+    variant, attempt = driver._open_menu("2097164", [4194318], "alt+s")
+
+    assert attempt == 1, "credited to the attempt that opened it, not the check that saw it"
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "menu was already open before attempt 2" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)
@@ -634,42 +734,67 @@ def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> No
     assert "not a reader failure" in message
 
 
-def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> None:
-    """Measured at `2e1e52e`: canvas +77+135, window origin +380+243, point (757,513).
+def test_a_bezel_button_is_mapped_as_window_pixels(tmp_path: Path) -> None:
+    """Measured at `e03b878`: `onSelect` at (356,145) mapped to (757,513).
 
-    The point was computed for a frame the window does not occupy, so the
-    diagnosis is the canvas rather than the device definition. One frame is used
-    by both the click and the check.
+    The definition puts physical buttons in **window** pixels - `fenix7` declares
+    `onSelect` at `x=356` beside a 260x260 screen - so the screen point is the
+    window origin plus the declared location, and it is legitimately outside the
+    canvas. Scaling it onto the canvas produced `(757,513)` and then a refusal that
+    blamed the press.
     """
     from e2e.sim.wine import Button, ScreenRect, SimulatorKey
 
     driver = create_driver("native", layout=_layout(tmp_path))
-    driver._detected_screen_rect = ScreenRect(x=457, y=378, width=260, height=260)
-    driver._canvas_offset = (77, 135)
+    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
+    driver._canvas_offset = (77, 146)
+    driver._definition = type(
+        "Definition", (), {"display": ScreenRect(77, 146, 260, 260)}
+    )()
     driver._geometry = lambda window: {
         "x": 380,
         "y": 243,
         "width": 446,
         "height": 607,
     }
-    driver._mapper = lambda: type(
-        "Mapper", (), {"point": lambda self, location: (757, 513), "source": "test"}
-    )()
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+    geometry = {"x": 380, "y": 243, "width": 446, "height": 607}
     key = SimulatorKey(
         button=Button.ENTER,
         location=ScreenRect(x=356, y=145, width=44, height=69),
         source="onSelect",
     )
 
+    driver._prepare_press_frame("2097164", geometry)
+    assert driver._press_point(key) == (736, 388)
+
+    # Inside the window, outside the canvas: accepted, because a bezel button is
+    # not a screen point.
+    driver._validate_press_point("2097164", geometry, 736, 388, key)
+
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "hit-area space: window pixels" in log
+    assert "a bezel button legitimately sits outside the canvas" in log
+
+
+def test_a_declared_hit_area_outside_the_window_is_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The window is still a bound: a declaration that leaves it is a real error."""
+    driver, _ = _mouse_press_driver(
+        tmp_path, monkeypatch, canvas=(457, 389), press_point=(500, 500)
+    )
+
     with pytest.raises(DriverError) as error:
-        driver._click_declared_key("2097164", key, 1)
+        driver.press(
+            __import__("e2e.sim.wine", fromlist=["Button"]).Button.ENTER,
+            mechanism="mouse",
+        )
 
     message = str(error.value)
-    assert "outside the canvas" in message
-    assert "press point: device (356,145) -> window (377,270) -> screen (757,513)" in message
-    assert "window 446x607 at +380+243" in message
-    assert "canvas 260x260 at +457+378 (+77+135 in the window)" in message
-    assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
+    assert "Declared hit areas are in window pixels" in message
+    assert "press point: declared (500,500) in window pixels" in message
 
 
 def test_the_window_origin_is_read_fresh_and_the_canvas_re_anchored(
