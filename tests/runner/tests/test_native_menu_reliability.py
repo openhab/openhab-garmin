@@ -835,108 +835,74 @@ def test_a_small_difference_is_not_a_menu() -> None:
     assert strip_changed(clean, _strip_of(791, (0, 0, 0))) is True
 
 
-def test_a_window_that_covers_the_canvas_is_not_permanent_chrome(
+def test_every_viewable_child_is_described_and_kept_as_chrome(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Measured at `037aaa0`: `pointer reports window 4194566`, nine silent retries.
+    """Measured at `825c33b`: the content child covers the canvas *by design*.
 
-    A covering window swallows clicks and keys, so it must never be excluded as
-    chrome; it is described (geometry, class, name) and closed before any press.
+    `4194566` is `448x609 at +378+241` around a `446x607` top level - the window that
+    receives the presses - and `4194412`/`4194318` are a panel and a 1x1 helper. All
+    three are chrome, so the rule is "exists before the first menu" and the canvas
+    coverage is reported for information only: using it as a discriminator cleared the
+    content window and broke every press.
     """
     from e2e.sim.wine import ScreenRect
 
     driver = create_driver("native", layout=_layout(tmp_path))
-    # 4194566 covers the canvas at +457+389; 4194318 is an 8x8 window at the corner.
-    driver._children_ids = lambda: [1, 4194318, 4194566]
+    driver._children_ids = lambda: [1, 4194318, 4194412, 4194566]
     driver._window = "1"
     driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
     driver._log_path = tmp_path / "driver.log"
     driver._log = [].append
 
-    states = {
+    stats = {
         4194566: (
             "xwininfo: Window id: 0x400106\n"
-            "  Absolute upper-left X:  380\n"
-            "  Absolute upper-left Y:  243\n"
-            "  Width: 446\n"
-            "  Height: 607\n"
+            "  Absolute upper-left X:  378\n"
+            "  Absolute upper-left Y:  241\n"
+            "  Width: 448\n"
+            "  Height: 609\n"
+            "  Map State: IsViewable\n"
+        ),
+        4194412: (
+            "xwininfo: Window id: 0x4000bc\n"
+            "  Absolute upper-left X:  761\n"
+            "  Absolute upper-left Y:  486\n"
+            "  Width: 397\n"
+            "  Height: 107\n"
             "  Map State: IsViewable\n"
         ),
         4194318: (
             "xwininfo: Window id: 0x4000a6\n"
-            "  Absolute upper-left X:  0\n"
-            "  Absolute upper-left Y:  0\n"
-            "  Width: 8\n"
-            "  Height: 8\n"
+            "  Absolute upper-left X:  -100\n"
+            "  Absolute upper-left Y:  -100\n"
+            "  Width: 1\n"
+            "  Height: 1\n"
             "  Map State: IsViewable\n"
         ),
     }
 
     def run(command, **kwargs):  # noqa: ANN001
-        joined = " ".join(command)
         if command[0] == "xwininfo":
-            return _Completed(0, states.get(int(command[2]), ""))
+            return _Completed(0, stats.get(int(command[2]), ""))
         if command[0] == "xprop":
-            return _Completed(
-                0,
-                'WM_CLASS(STRING) = "gtk", "Gtk"\n'
-                '_NET_WM_NAME(STRING) = "CIQ Simulator"\n',
-            )
+            return _Completed(0, "")  # class and name come back empty on this build
         return _Completed(0, "")
 
     monkeypatch.setattr(driver, "_run", run)
 
     line = driver._record_permanent_windows()
 
-    assert driver._permanent_windows == [4194318]
-    assert "1 permanent viewable child(ren) [4194318]" in line
-    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "window 4194566 covers the device canvas, so it is not permanent" in log
-    assert "446x607 at +380+243, class gtk, name CIQ Simulator" in log
-
-
-def test_a_covering_window_is_closed_before_a_press(tmp_path: Path, monkeypatch) -> None:
-    """The launch path presses immediately; the clearing must happen there."""
-    from e2e.sim.wine import ScreenRect
-
-    driver = create_driver("native", layout=_layout(tmp_path))
-    driver._children_ids = lambda: [1, 4194566]
-    driver._window = "1"
-    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
-    driver._permanent_windows = []
-    driver._log_path = tmp_path / "driver.log"
-    driver._log = [].append
-
-    stats = (
-        "xwininfo: Window id: 0x400106\n"
-        "  Absolute upper-left X:  380\n"
-        "  Absolute upper-left Y:  243\n"
-        "  Width: 446\n"
-        "  Height: 607\n"
-        "  Map State: IsViewable\n"
+    assert driver._permanent_windows == [4194318, 4194412, 4194566], (
+        "all three are chrome or content, coverage included"
     )
-    state = {"open": True}
-
-    def run(command, **kwargs):  # noqa: ANN001
-        if command[0] == "xwininfo":
-            return _Completed(0, stats if state["open"] else UNMAPPED)
-        if command[0] == "xdotool" and "Escape" in command:
-            state["open"] = False
-        if command[0] == "xprop":
-            return _Completed(0, 'WM_CLASS(STRING) = "gtk", "Gtk"\n')
-        return _Completed(0, "")
-
-    monkeypatch.setattr(driver, "_run", run)
-    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
-    monkeypatch.setattr("e2e.sim.native.MENU_CLOSE_TIMEOUT_S", 0.02)
-    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
-
-    driver._clear_covering_windows("1")
-
-    assert state["open"] is False
+    assert "3 permanent viewable child(ren)" in line
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "a window covering the canvas takes the press, so it is closed" in log
-    assert "cleared 1 covering window(s)" in log
+    assert "window 4194566: 448x609 at +378+241" in log
+    assert "window 4194412: 397x107 at +761+486" in log
+    assert "window 4194318: 1x1 at +-100+-100" in log
+    assert "informational only" in log, "coverage is reported, never acted on"
+    assert "cleared" not in log, "nothing is closed by the description"
 
 
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:

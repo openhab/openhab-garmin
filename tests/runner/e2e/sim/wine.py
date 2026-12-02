@@ -3179,11 +3179,12 @@ class WineSimulatorDriver(SimulatorDriver):
         move retried once before failing.
         """
         for attempt in (1, 2):
-            # Fresh geometry, and the same frame preparation the press point used:
-            # a stale or unset origin here is what put the pointer on the root window
-            # at `a094cc9` while the parking move at (2,2) worked.
+            # Fresh geometry, and the absolute point computed from it once. The
+            # press frame is prepared by the caller that produced the point: doing
+            # it here as well mutated driver state during the launch sequence, which
+            # is the only behavioural difference between `a094cc9` (where the launch
+            # worked) and `037aaa0` (where it did not).
             geometry = self._geometry(window)
-            self._prepare_press_frame(window, geometry)
             abs_x, abs_y = self._absolute(window, x, y)
             move = xdotool_mousemove_command(abs_x, abs_y)
             self._run(

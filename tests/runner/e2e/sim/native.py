@@ -1731,7 +1731,6 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         origin = (geometry.get("x", 0), geometry.get("y", 0))
         self._press_origin = origin
-        self._clear_covering_windows(window)
         rect = self._detected_screen_rect
         display = getattr(self._definition, "display", None)
         if rect is None and display is not None:
@@ -1835,43 +1834,40 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _record_permanent_windows(self) -> str:
         """Snapshot the simulator's own viewable children, once per session.
 
-        Measured at `17d4fec`: the GTK build keeps **three** viewable auxiliary
-        children of its own (sequential ids, present before the app is pushed), so a
-        leak guard that treats every viewable non-simulator window as a popup fails
-        the launch of every scenario - `a menu was already open at simulator start:
-        window(s) [4194318, 4194412, 4194566] are viewable after 3 Escape(s)`, for
-        windows `Escape` cannot close because they are not menus.
+        Measured at `17d4fec`: the GTK build keeps viewable auxiliary children of its
+        own (sequential ids, present before the app is pushed), so a guard that treats
+        every viewable non-simulator window as a popup fails the launch of every
+        scenario - `a menu was already open at simulator start: window(s) [...] are
+        viewable after 3 Escape(s)`, for windows `Escape` cannot close.
 
-        Measured at `037aaa0` the other half: after the exclusion landed, launch
-        retries 7-9 pressed nine times and the app never left the glance, with
-        `pointer reports window 4194566` - one of those "permanent" windows. A window
-        that **covers the canvas** swallows clicks and keys, so it is not chrome: it
-        is a popup (to close) or the input window. It is therefore never permanent,
-        and each one is described here (geometry, class, name, canvas overlap) so the
-        next run answers "what are these three?" from the log instead of by
-        experiment.
+        Measured at `825c33b`, with the descriptions below: the three are the
+        simulator's **content child** (`448x609 at +378+241`, two pixels larger than
+        the `446x607` top level on each side - the window that *should* receive the
+        pointer), a `397x107` panel, and a `1x1` offscreen helper. All three are chrome
+        or content, so the rule is simply "exists before the first menu". The
+        descriptions stay because they are what made this diagnosable in one run, and
+        an attempt to use "covers the canvas" as a discriminator cleared the content
+        window and broke every press - coverage cannot distinguish chrome from a popup
+        when the chrome *is* the contents.
         """
         if self._permanent_windows is not None:
             return ""
         viewable = self._viewable_children()
         descriptions = []
-        permanent = []
         for candidate in viewable:
             description, covers = self._describe_window(candidate)
             descriptions.append(description)
             if covers:
                 self._record(
-                    f"window {candidate} covers the device canvas, so it is not "
-                    f"permanent chrome: {description}"
+                    f"note: window {candidate} covers the device canvas "
+                    f"({description}); informational only - the content child does "
+                    "this by design, so it is still chrome"
                 )
-                continue
-            permanent.append(candidate)
-        self._permanent_windows = permanent
+        self._permanent_windows = viewable
         line = (
-            f"simulator windows: {len(permanent)} permanent viewable child(ren) "
-            f"{permanent or 'none'} of {len(viewable)} viewable "
-            f"({'; '.join(descriptions) or 'none'}) (excluded from the menu leak "
-            "check unless they cover the canvas)"
+            f"simulator windows: {len(viewable)} permanent viewable child(ren) "
+            f"{viewable or 'none'} ({'; '.join(descriptions) or 'none'}) (excluded "
+            "from the menu leak check)"
         )
         self._record(line)
         return line
@@ -1915,10 +1911,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _window_covers_canvas(self, geometry: dict) -> bool:
         """True when the window's rectangle contains the canvas centre.
 
-        Containment of the centre, not full coverage: a popup may be smaller than the
-        canvas and still take the click that matters. Without a measured canvas yet
-        (the launch sequence presses before detection) nothing can be said, so the
-        answer is False and the entry cleanup handles popups afterwards.
+        **Informational only.** Measured at `825c33b`: the simulator's content child
+        covers the canvas by design (`448x609 at +378+241` around a `446x607` top
+        level), so using coverage to decide what is chrome cleared the window that
+        receives the presses. It is reported, never acted on.
         """
         rect = self._detected_screen_rect
         if rect is None:
@@ -1929,44 +1925,6 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             geometry.get("x", 0) <= centre_x < geometry.get("x", 0) + geometry.get("width", 0)
             and geometry.get("y", 0) <= centre_y < geometry.get("y", 0) + geometry.get("height", 0)
         )
-
-    def _clear_covering_windows(self, window: str) -> None:
-        """Close a viewable window that covers the canvas, before any press.
-
-        Measured at `037aaa0`: `pointer reports window 4194566` for a correct target
-        point, and the app received neither the click nor the held keys - the covering
-        window swallowed them. Such a window is never chrome, so it is closed here; one
-        that survives fails the press with its description rather than nine silent
-        retries.
-        """
-        if self._permanent_windows is None:
-            self._record_permanent_windows()
-        covering = []
-        for candidate in self._viewable_children():
-            if str(candidate) == str(window):
-                continue
-            stats = self._map_state(candidate)
-            geometry = parse_window_stats(stats) if stats else None
-            if geometry is not None and self._window_covers_canvas(geometry):
-                covering.append((candidate, geometry))
-        if not covering:
-            return
-        for candidate, geometry in covering:
-            description, _ = self._describe_window(candidate)
-            self._record(
-                f"{description}; a window covering the canvas takes the press, so it "
-                "is closed before pressing"
-            )
-        closed, leftovers = self._escape_until_no_viewable(window)
-        if leftovers:
-            raise DriverError(
-                f"a window covers the device canvas and did not close: {leftovers} "
-                f"after {closed} Escape(s).\n"
-                "A click or a key sent now would be delivered to that window instead "
-                "of the app, which is exactly how nine launch retries produced no view "
-                "at `037aaa0`. Its geometry, class and name are in logs/driver.log."
-            )
-        self._record(f"cleared {len(covering)} covering window(s) after {closed} Escape(s)")
 
     def _all_viewable_popups(self) -> List[int]:
         """Viewable non-simulator windows that are **not** the simulator's own."""

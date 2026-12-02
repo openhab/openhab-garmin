@@ -1441,37 +1441,35 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
-### A window that covers the canvas is not chrome
+### The simulator's own children: content, panel and a 1x1 helper
 
-Measured at `037aaa0`: nine launch retries, every input variant, and the app never
-left the glance - while the pointer log showed the frame working perfectly:
-
-```text
-pointer target: window (356,145) -> screen (736,388) with the window at +380+243 446x607
-pointer reports window 4194566 at (736,388)
-```
-
-`4194566` is one of the three windows the readiness snapshot had recorded as
-"permanent". So the click went to it, and keyboard input went to it as the active
-child: a window that **covers the canvas** swallows both. Excluding it as chrome
-blinded the leak check, misdirected the pointer and ate the keys - one cause, three
-symptoms, which is why the failure appeared exactly when the exclusion landed.
-
-The permanent set is therefore "windows that exist before the first menu **and do not
-cover the canvas**", and each candidate is described so the next run answers "what are
-these three?" from the log rather than by experiment:
+Measured at `825c33b`, with the geometry/class/name descriptions the driver now logs:
 
 ```text
-window 4194566 covers the device canvas, so it is not permanent chrome:
-window 4194566: 446x607 at +380+243, class gtk, name CIQ Simulator, covers the canvas
-simulator windows: 1 permanent viewable child(ren) [4194318] of 2 viewable (…)
+simulator windows: 3 permanent viewable child(ren) [4194318, 4194412, 4194566] of 3 viewable
+  window 4194318:   1x1   at +-100+-100, class ?, name ?
+  window 4194412: 397x107 at +761+486,  class ?, name ?
+  window 4194566: 448x609 at +378+241,  class ?, name ?
 ```
 
-Coverage is judged by the canvas centre, not by full overlap: a popup smaller than the
-screen still takes the click that matters. A covering window is **closed before any
-press** (`_prepare_press_frame` calls `_clear_covering_windows`, so the launch sequence
-is covered too) and one that survives fails the press with its geometry, class and
-name instead of nine silent retries.
+The simulator top level is `446x607 at +380+243`, so `4194566` - two pixels larger on
+each side - is its **content child**: the window that receives the pointer and the
+clicks, exactly as `pointer reports window 4194566 at (736,388)` said. `4194412` is a
+`397x107` panel and `4194318` a `1x1` offscreen helper. All three are chrome or
+content, none is a popup.
+
+That settles two rules:
+
+- the permanent set is **"the windows that exist before the first menu"**, with no
+  further condition. A window that covers the canvas cannot be excluded from being
+  chrome, because the content child covers it _by design_: an attempt to treat
+  coverage as a discriminator classified the content window as a popup, closed it
+  before every press (`cleared 1 covering window(s)` five times per run) and broke the
+  launch outright;
+- `WM_CLASS` and `_NET_WM_NAME` come back **empty** for all three, so geometry is the
+  only descriptor this build offers. The descriptions are therefore logged for
+  information only - they are what made the window model diagnosable in one run, and
+  nothing acts on them.
 
 ### One frame for the pointer, not just for the press
 
