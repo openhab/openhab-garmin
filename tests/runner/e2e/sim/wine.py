@@ -74,7 +74,7 @@ from ..sdk import (
     wine_prefix,
 )
 from ..settings import AppSettings
-from ..trace import TraceEvent, parse_lines
+from ..trace import TraceEvent, parse_line, parse_lines
 from .base import Button, DriverError, SimulatorDriver
 from .menus import (
     MENU_PROBE_STEP,
@@ -2652,22 +2652,29 @@ class WineSimulatorDriver(SimulatorDriver):
         strong = False
         settled = False
         base = PressResult(button.value, "unknown", "")
-        # Events are attributed to the whole press, not to one attempt: the
-        # console stream can deliver a line after an attempt's window closed, and
-        # a retry's mark would then sit *after* the evidence for the first press,
-        # so the app would be reported as silent for a press it handled.
-        press_mark = len(self.events())
+        # Evidence is attributed by receipt time, never by a positional cursor.
+        # The same buffer feeds the failure diagnostics, so a cursor that drifts
+        # (a retry taking a fresh mark, or a slice that starts past the line) lets
+        # the step say "no app event" while the diagnostics print `INPUT x2` from
+        # the very same trace. `timed_events()` is that buffer with the receipt
+        # timestamp, so the two cannot disagree.
+        call_started = time.monotonic()
         accepted = False
         for attempt in range(1, max(0, int(retries)) + 2):
             settled = self._settle_screen(region)
             before = shots / f"press-{button.value.lower()}-{attempt}-before.png"
             if region is not None:
                 self.screenshot(before)
-            mark = len(self.events())
+            attempt_started = time.monotonic()
             self.press(button, count)
             base = self._last_press or PressResult(button.value, "unknown", "")
-            difference, views, effect, delivered, strong = self._measure_press_attempt(
-                before, region, mark, known, timeout_s, settled
+            difference, views, _effect, _delivered, _strong = self._measure_press_attempt(
+                before, region, attempt_started, known, timeout_s, settled
+            )
+            delivered = self._press_evidence_since(call_started)
+            strong = bool(delivered)
+            effect = self._describe_attempt_effect(
+                strong, delivered, views, difference, settled
             )
             accepted = strong if require == "input" else bool(effect)
             attempts.append(
@@ -2690,12 +2697,14 @@ class WineSimulatorDriver(SimulatorDriver):
                 )
 
         if not accepted:
-            late = self._wait_for_press_evidence(press_mark, timeout_s)
+            # The console stream can deliver a line after every attempt gave up.
+            # Attribution is still by receipt time from the same buffer, so this
+            # only widens the window; it cannot disagree with the diagnostics.
+            late = self._wait_for_press_evidence(call_started, timeout_s)
             if late:
                 delivered = late
                 strong = True
                 accepted = True
-                difference = difference if difference is not None else None
                 effect = self._describe_attempt_effect(
                     True, late, views, difference, settled
                 )
@@ -2727,23 +2736,32 @@ class WineSimulatorDriver(SimulatorDriver):
         self._record(f"press measurement: {self._last_press.describe()}")
         return self._last_press
 
-    def _wait_for_press_evidence(
-        self, mark: int, timeout_s: float
-    ) -> Dict[str, int]:
-        """App-side press evidence emitted since ``mark``, or ``{}``.
+    def _press_evidence_since(self, started: float) -> Dict[str, int]:
+        """App-side press evidence received at or after ``started``.
 
-        Used after the per-attempt windows closed. The console stream is a pipe:
-        a line can arrive after an attempt gave up, and because a retry takes a
-        fresh mark the evidence would otherwise be attributed to nothing and the
-        app reported as silent for a press it handled. ``mark`` is taken once,
-        before the first press, so no event can fall between two attempts.
+        ``started`` is a :func:`time.monotonic` value, the same clock
+        :meth:`_read_console` stamps each line with, so this reads the very
+        buffer the failure diagnostics print. A positional cursor is deliberately
+        not used: it can sit past the evidence (a retry takes a fresh mark) and
+        then the step reports "no app event" for a press the app handled, which
+        is exactly what the VM measured while the diagnostics showed `INPUT x2`.
         """
+        delivered: Dict[str, int] = {}
+        for received_at, line in self.timed_events():
+            if received_at < started:
+                continue
+            event = parse_line(line, received_at=received_at)
+            if event is not None and event.event in PRESS_EVIDENCE_EVENTS:
+                delivered[event.event] = delivered.get(event.event, 0) + 1
+        return delivered
+
+    def _wait_for_press_evidence(
+        self, started: float, timeout_s: float
+    ) -> Dict[str, int]:
+        """App-side press evidence since ``started``, or ``{}`` at the deadline."""
         deadline = time.monotonic() + max(0.0, timeout_s)
         while True:
-            delivered: Dict[str, int] = {}
-            for event in parse_lines(list(self.events())[mark:]):
-                if event.event in PRESS_EVIDENCE_EVENTS:
-                    delivered[event.event] = delivered.get(event.event, 0) + 1
+            delivered = self._press_evidence_since(started)
             if delivered or time.monotonic() >= deadline:
                 return delivered
             time.sleep(0.25)
@@ -2778,7 +2796,7 @@ class WineSimulatorDriver(SimulatorDriver):
         self,
         before: Path,
         region: Optional[ScreenRect],
-        mark: int,
+        started: float,
         known: Any,
         timeout_s: float,
         settled: bool,
@@ -2788,16 +2806,21 @@ class WineSimulatorDriver(SimulatorDriver):
         Returns ``(pixel difference, views, effect, app-event counts, strong)``.
         ``strong`` is true only for the app-side events in
         :data:`PRESS_EVIDENCE_EVENTS`; a pixel change is reported separately so
-        a repaint cannot be mistaken for delivery.
+        a repaint cannot be mistaken for delivery. Events are read by receipt
+        time from ``started``, the same source the failure diagnostics use.
         """
         deadline = time.monotonic() + timeout_s
         difference: Optional[int] = None
         views: List[str] = []
         delivered: Dict[str, int] = {}
         while time.monotonic() < deadline:
-            for event in parse_lines(list(self.events())[mark:]):
-                if event.event in PRESS_EVIDENCE_EVENTS:
-                    delivered[event.event] = delivered.get(event.event, 0) + 1
+            delivered = self._press_evidence_since(started)
+            for received_at, line in self.timed_events():
+                if received_at < started:
+                    continue
+                event = parse_line(line, received_at=received_at)
+                if event is None:
+                    continue
                 if event.event == "ERRORVIEW":
                     views.append("ERRORVIEW")
                     break

@@ -16,6 +16,11 @@
 # land on a `LoadingMenuItem` while the page is still being built, which is a
 # scenario bug, not app behaviour.
 #
+# The offline press is made twice on purpose: a sitemap response that was in
+# flight when the phone disappeared can still be received successfully and call
+# `confirmPhoneConnection()`, so the app can sit in BLE for a moment after the
+# transition and the first press can execute a command. See the step comment.
+#
 # Needs `--driver native` (see connection-ble-wifi.yaml); skipped with a reason
 # under the wine fallback.
 
@@ -102,6 +107,26 @@ steps:
   # Offline command attempt. The homepage element is the toggle, so a single
   # press selects it; `expect: input` requires the app's own event, so a press
   # that never reached the delegate cannot pass as a refusal.
+  #
+  # Two presses, with the shim reset in between, because the app can briefly
+  # return to BLE after the switch: a sitemap response that was already in
+  # flight when the phone disappeared is received successfully and calls
+  # `confirmPhoneConnection()`, so the *first* press after a transition can still
+  # execute a command (measured on the VM: `SELECT;result=command` then
+  # `COMMAND;result=success`, and only the second press reported `result=offline`).
+  # The second press therefore provides the deterministic refusal, and the shim is
+  # reset before it so "sends nothing" is measured for that press alone rather
+  # than being confused with the command the first one legitimately sent.
+  - action: press
+    button: ENTER
+    expect: input
+    timeout_ms: 8000
+
+  - action: wait
+    ms: 3000
+
+  - action: reset_shim
+
   - action: press
     button: ENTER
     expect: input
@@ -134,7 +159,7 @@ steps:
     timeout_ms: 30000
 
   - action: assert
-    description: An offline command sends nothing to the server.
+    description: The refused offline command sends nothing to the server.
     shim_requests:
       method: POST
       max_count: 0

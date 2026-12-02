@@ -333,13 +333,18 @@ waivers:
   # E2E:CONNECTION line. The indicator rendering itself is still unasserted.
   - id: communication.transition-indicators
     reason: >-
-      The transition itself is covered for BLE <-> Wi-Fi, BLE <-> offline and
-      Wi-Fi <-> offline by connection-ble-wifi, connection-ble-offline and
-      connection-wifi-offline, and each asserts the NEW E2E:CONNECTION line the
-      indicator is driven from. What is not asserted is the rendered indicator
-      and the settings-menu "Connection mode" value: no trace field carries
-      either, so they are captured as screenshots and listed in the scenarios'
-      manual_checks. Verify those captures on the VM.
+      The transition is covered for BLE <-> Wi-Fi by connection-ble-wifi and for
+      BLE <-> offline by connection-ble-offline, and each asserts the NEW
+      E2E:CONNECTION line the indicator is driven from. Two gaps remain. The
+      rendered indicator and the settings-menu "Connection mode" value have no
+      trace field, so they are captured as screenshots and listed in the
+      scenarios' manual_checks. And Wi-Fi -> offline is **not proven**: the app
+      changes state on a poll tick that reads the Wi-Fi capability first, and in
+      WIFI_CONNECTED it does not poll, so whether a tick arrives is not under the
+      harness's control (measured: one pass at d8b9490, one failure at f7217d2 on
+      identical connection code). The scenario was removed rather than left to
+      pass half the time; see tests/docs/simulator-driver.md, "Wi-Fi to offline
+      is reachable but not deterministic".
 
   # ---- Settings
   - id: settings.every-setting
@@ -369,10 +374,11 @@ waivers:
   - id: lifecycle.connection-return
     reason: >-
       Returning to the phone is exercised for the BLE path by
-      connection-ble-offline and for Wi-Fi by connection-wifi-offline (a NEW
-      E2E:CONNECTION line plus the poll-state assertions), but this entry also
-      includes the error-view and latency path after a long outage first; that
-      part still needs a scenario of its own.
+      connection-ble-offline (a NEW E2E:CONNECTION line plus resumed polls), but
+      this entry also includes the error-view and latency path after a long
+      outage first; that part still needs a scenario of its own. The Wi-Fi return
+      path is not proven for the reason recorded on
+      communication.transition-indicators.
 
   # ---- Localization
   - id: localisation.fallback

@@ -540,13 +540,11 @@ def test_press_measured_reports_the_effect_and_requests(
 def test_press_measured_counts_evidence_that_arrives_after_the_attempt_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The app's own INPUT/SELECT can arrive after an attempt gave up.
+    """Evidence received after both attempts gave up still belongs to the press.
 
-    Measured on the VM: the press reported "no app event" twice while the trace
-    held `INPUT;button=select`, `SELECT;result=offline` and the offline toast. A
-    retry takes a fresh mark, so evidence emitted between the first attempt's
-    deadline and the retry's press was attributed to nothing. The mark is now
-    taken once, before the first press, and a bounded late window counts it.
+    The console is a pipe, so a line can be read late. Attribution is by receipt
+    time from the same buffer the diagnostics use, and the bounded late window
+    only widens the wait; it cannot disagree with what is already in the buffer.
     """
     driver = _driver(tmp_path)
     driver._started = True
@@ -557,33 +555,106 @@ def test_press_measured_counts_evidence_that_arrives_after_the_attempt_window(
     monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
     monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
     monkeypatch.setattr(driver, "screen_region", lambda window: None)
-    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
-    monkeypatch.setattr(
-        driver,
-        "_measure_press_attempt",
-        lambda *args, **kwargs: (None, [], "", {}, False),
-    )
-    state = {"calls": 0}
-
-    def events():  # noqa: ANN202
-        state["calls"] += 1
-        # Silent through both attempts, then the app reports what it did.
-        if state["calls"] < 4:
-            return []
-        return [
-            "E2E:INPUT;button=select;view=HomepageMenu;depth=1",
-            "E2E:SELECT;kind=Switch;result=offline;depth=1",
-        ]
-
-    monkeypatch.setattr(driver, "events", events)
     driver._run = FakeRun()  # type: ignore[method-assign]
+
+    state = {"calls": 0}
+    lines = []
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        state["calls"] += 1
+
+    def timed():  # noqa: ANN202
+        # Only after the second attempt does the app's line show up, stamped as
+        # received now, which is after the press started.
+        if state["calls"] >= 2 and not lines:
+            lines.append(
+                (time.monotonic() + 0.001, "E2E:INPUT;button=select;view=HomepageMenu;depth=1")
+            )
+        return tuple(lines)
+
+    monkeypatch.setattr(driver, "press", press)
+    monkeypatch.setattr(driver, "timed_events", timed)
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
 
     result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=1, require="input")
 
     assert result.strong, "late app evidence must count as delivery"
-    assert "INPUT 1" in result.effect
-    assert any("late evidence" in attempt for attempt in result.attempts)
-    assert "late evidence" in _driver_log(driver)
+    assert "INPUT" in result.effect
+
+
+def test_press_evidence_reads_the_same_buffer_the_diagnostics_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exact VM trace: two attempts, an INPUT/SELECT pair each, no pixels.
+
+    At `f7217d2` the step said "no app event" for both attempts while its own
+    diagnostics printed `INPUT x2, SELECT x2` from the same console. Evidence is
+    now attributed by receipt time from `timed_events()`, the buffer the
+    diagnostics read, so the two cannot disagree.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+
+    lines: List[Tuple[float, str]] = []
+
+    def timed():  # noqa: ANN202
+        return tuple(lines)
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        stamp = time.monotonic() + 0.001
+        lines.extend(
+            [
+                (stamp, "E2E:INPUT;button=select;view=HomepageMenu;depth=1"),
+                (stamp, "E2E:SELECT;kind=Switch;result=command;depth=1"),
+            ]
+        )
+
+    monkeypatch.setattr(driver, "timed_events", timed)
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+    monkeypatch.setattr(driver, "press", press)
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=1, require="input")
+
+    assert result.strong, "the app reported INPUT and SELECT; the step must agree"
+    assert "INPUT" in result.effect and "SELECT" in result.effect
+    assert "no app event" not in _driver_log(driver)
+    # One attempt was enough, so the evidence was not deferred to a retry.
+    assert len([line for line in result.attempts if line.startswith("attempt")]) == 1
+
+
+def test_press_evidence_ignores_events_from_before_the_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FOCUS from an earlier step must not make a silent press look delivered."""
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    lines = [
+        (0.0, "E2E:FOCUS;view=HomepageMenu;depth=1;index=0;kind=Switch;label=X;source=platform"),
+    ]
+    monkeypatch.setattr(driver, "timed_events", lambda: tuple(lines))
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=0, require="input")
+
+    assert not result.strong, "an event from before the press is not its evidence"
+    assert "effect=none" in result.describe()
 
 
 def test_press_measured_reports_no_effect_when_nothing_changes(

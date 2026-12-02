@@ -1438,8 +1438,7 @@ Remaining gate, in order:
    does not activate the item, the popup check and the failure message name the
    step, and Wine stays the driver for this capability with that evidence
    recorded here.
-1. `extended/connection-ble-offline` (the offline command refusal and toast) and
-   `extended/connection-wifi-offline` (`WIFI` and later `OFFLINE`).
+1. `extended/connection-ble-offline`: the offline command refusal and toast.
 
 The three goldens are tied to the simulator build that captured them, and they
 were captured on Wine. They need re-capturing on the native build at 446x700 and
@@ -1624,41 +1623,57 @@ executed yet. They are the gate before `native` replaces `wine`, in this order:
 1. `extended/connection-ble-offline`: watch for the offline
    `SELECT;result=offline`, `ERROR;id=offline-command` and `TOAST;id=UI:03`
    triple and for polling that resumes after the switch.
-1. `extended/connection-wifi-offline`: `WIFI` and later `OFFLINE` from the app.
+1. `extended/connection-ble-offline`: the offline `SELECT;result=offline`,
+   `ERROR;id=offline-command` and `TOAST;id=UI:03` triple and the resumed
+   polling.
 
-`python -m e2e run --all --dry-run` covers the wiring of all three without a
+`python -m e2e run --all --dry-run` covers the wiring of both without a
 simulator; it reports the switch as skipped, never passed.
 
-### Wi-Fi to offline is reachable, and an earlier claim in this branch was wrong
+### Wi-Fi to offline is reachable but not deterministic
 
-An earlier revision of this file said the app could not leave `WIFI_CONNECTED`
-without a failing request, and scenario `connection-wifi-offline` was left
-unverified on that basis. **That was wrong**, and the VM proved it at `d8b9490`:
+An earlier revision of this file claimed the app could not leave
+`WIFI_CONNECTED`, and `connection-wifi-offline` was left unverified on that
+basis. That was wrong, and the correction overshot: one passing run was treated
+as proof, and the scenario was reinstated. Two runs on identical connection code
+settle it:
 
-```text
-E2E:CONNECTION;mode=BLE
-E2E:CONNECTION;mode=WIFI_CHECK_PENDING
-E2E:CONNECTION;mode=WIFI
-E2E:CONNECTION;mode=OFFLINE
-```
+| Head | Result |
+| --- | --- |
+| `d8b9490` | **pass**: `BLE → WIFI_CHECK_PENDING → WIFI → OFFLINE`, 34 requests |
+| `f7217d2` | **fail**: no new `E2E:CONNECTION;mode=OFFLINE` within 120 s |
 
-The reading missed the order inside `tryWifiConnectionAndTriggerNextRequest()`:
-`hasWifiCapability()` is tested **before** the state check, so setting the
-simulator's Wi-Fi to `Not Initialized` makes the very next poll tick take the
-no-capability branch and move the state to `OFFLINE`, from any state that is not
-already offline. The `consumeWifiCheckRequest()` condition only governs the
-_check_ branch below it.
+The cause is the ordering inside `tryWifiConnectionAndTriggerNextRequest()`:
+`hasWifiCapability()` is tested **before** the state check, so `WiFi: Not
+Initialized` yields `OFFLINE` on the next tick that takes that branch. In
+`WIFI_CONNECTED` the app does not poll, so whether such a tick ever arrives
+depends on a pending request, and a 120 s wait can pass or fail on unchanged
+code. `consumeWifiCheckRequest()` only governs the check branch below it.
 
-Two related notes, so they are not re-derived:
+The scenario is therefore **removed** rather than left as a step that passes half
+the time: a coin flip teaches people to re-run until green, which is worse than a
+red step. `communication.transitions` stays covered by `connection-ble-wifi` and
+`connection-ble-offline`, which assert both directions around BLE and have passed
+repeatedly; the Wi-Fi → offline direction is recorded as **not proven**, and the
+waiver for `communication.transition-indicators` says so.
+
+Making it deterministic needs a way to force a poll tick. Two candidates, both
+untested here: drive the settings menu's "update sitemap over Wi-Fi" action,
+whose sync stop sets `BaseSyncDelegate.consumeWifiCheckRequest()` and so
+guarantees the check branch on the next tick; or an app-side liveness check on
+the poll cycle, which `hadSuccessfulConnectionWithinLimit()` was evidently meant
+to be but is never called. Either needs the VM, and the first also needs the
+settings-menu navigation that `localisation-settings-menu` records as
+unexercised.
+
+Two related facts, so they are not re-derived:
 
 - **A `COMMAND;result=success` while the app reports offline is possible.** The
   simulator's Wi-Fi state does not change the host network, so a command the app
   decides to send is still served. The connection state is the assertion
-  surface; a successful command is not evidence that the app was online.
-- `hadSuccessfulConnectionWithinLimit()` still has no callers, so the
-  time-based expiry its class comment describes does not exist. That is a
-  hygiene note about dead code, not a transition the harness needs: the
-  capability branch above provides the transition the scenarios assert.
+  surface; a successful command is not evidence that the app was online. The
+  converse ordering was also measured: a press that lands during a state change
+  can execute a command before the app's next report.
 
 ## Fallback if Wine cannot drive the simulator menus
 
