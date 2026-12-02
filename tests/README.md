@@ -556,8 +556,8 @@ scheduled in CI; only its pure logic is covered by
 | extended | `wifi-mode` | protocol | Wi-Fi mode renders the cached sitemap and does not poll |
 | extended | `offline-mode` | protocol | offline mode sends nothing |
 | extended | `connection-ble-wifi` | protocol | BLE → Wi-Fi → BLE mid-run, proven by new `E2E:CONNECTION` lines; no polling in Wi-Fi, resumed over BLE (`--driver native` only) |
-| extended | `connection-ble-offline` | protocol | BLE → offline → BLE mid-run, the cached sitemap survives, the offline command toast appears and sends nothing (`--driver native` only) |
-| extended | `connection-wifi-offline` | protocol | Wi-Fi → offline → Wi-Fi mid-run without polling in either state (`--driver native` only) |
+| extended | `connection-ble-offline` | protocol | BLE → offline → BLE mid-run, the cached sitemap survives, the offline command is refused (`SELECT;result=offline`, `TOAST;id=UI:03`) and sends nothing (`--driver native` only) |
+| extended | `connection-wifi-offline` | protocol | Wi-Fi → offline mid-run. **Unverified (#428)**: the app has no WIFI_CONNECTED → OFFLINE transition, so the scenario fails and is not read as coverage of that direction (`--driver native` only) |
 | extended | `localisation-sitemap` | ui | homepage, control labels and connection indicator in all six languages |
 | extended | `localisation-settings-menu` | ui | every settings entry, including the two-line Wi-Fi item, in all six languages |
 | extended | `localisation-glyphs` | ui | accented strings on normal screens, captured for glyph review |

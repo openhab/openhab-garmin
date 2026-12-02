@@ -1403,7 +1403,10 @@ Remaining gate, in order:
    does not activate the item, the popup check and the failure message name the
    step, and Wine stays the driver for this capability with that evidence
    recorded here.
-1. `extended/connection-ble-offline` and `extended/connection-wifi-offline`.
+1. `extended/connection-ble-offline` (the offline command refusal and toast) and
+   `extended/connection-wifi-offline`, which is expected to **fail** at its
+   `connection offline` step: see "The app cannot leave Wi-Fi without a failing
+   request".
 
 The three goldens are tied to the simulator build that captured them, and they
 were captured on Wine. They need re-capturing on the native build at 446x700 and
@@ -1585,12 +1588,39 @@ executed yet. They are the gate before `native` replaces `wine`, in this order:
    mnemonic/arrow plan does not open or activate the item, the step fails with
    the keys and popup ids it saw; record that here and keep Wine for this
    capability rather than weakening the assertion.
-1. `extended/connection-ble-offline` and `extended/connection-wifi-offline`.
-   Watch for the offline `SELECT;result=offline` + `TOAST;id=offline-command`
-   pair and for polling that does not resume after the switch.
+1. `extended/connection-ble-offline`: watch for the offline
+   `SELECT;result=offline`, `ERROR;id=offline-command` and `TOAST;id=UI:03`
+   triple and for polling that resumes after the switch.
+1. `extended/connection-wifi-offline` is expected to fail; see below.
 
 `python -m e2e run --all --dry-run` covers the wiring of all three without a
 simulator; it reports the switch as skipped, never passed.
+
+### The app cannot leave Wi-Fi without a failing request
+
+`connection-wifi-offline` cannot pass, and that is an app finding rather than a
+scenario defect. In `ConnectionManager`:
+
+- `updateStateAndUi()` is private and sets `OFFLINE` in exactly two places:
+  `tryWifiConnectionAndTriggerNextRequest()` when the device reports no Wi-Fi
+  capability, and `processWifiCheckResponseAndTriggerNextRequest()` when the
+  Wi-Fi check finds no network.
+- While the state is `WIFI_CONNECTED`, a poll takes the `else` branch of
+  `tryWifiConnectionAndTriggerNextRequest()`: no capability read and no check,
+  unless `BaseSyncDelegate.consumeWifiCheckRequest()` is true. That flag is set
+  only by `BaseSyncDelegate.onStopSync()`, i.e. after a system sync, so no amount
+  of polling re-checks Wi-Fi.
+- The simulator's Wi-Fi state does not affect its HTTP stack, so no request
+  fails when the menu is set to `WiFi: Not Initialized`; nothing reaches the
+  failure path.
+- `hadSuccessfulConnectionWithinLimit()` implements the class comment's "go into
+  offline mode if the Wi-Fi connection is lost", but nothing calls it, so the
+  time-based expiry described there does not exist.
+
+The scenario therefore fails at `connection offline` with no new
+`E2E:CONNECTION` line, and it is left as written so the gap stays visible.
+Closing it needs an app change (a liveness check on the poll cycle, or a
+Wi-Fi re-check after a sync stop), not a harness change.
 
 ## Fallback if Wine cannot drive the simulator menus
 

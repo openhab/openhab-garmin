@@ -325,22 +325,26 @@ waivers:
       (`E2E_WINE_NIGHT_MODE=1`); only the runtime theme change is waived. See
       tests/docs/simulator-driver.md#runtime-mode-and-night-mode.
 
-  # ---- Communication transitions need a mode switch the driver does not offer
+  # ---- Communication transitions
   # The mode keys are read by simulator.ini at start, so `wine` can prove
   # "starts in X" (`restart_in_mode`) but not "transitions to X while running".
   # The native driver scripts the simulator's menu for that (`sim/menus.py`),
-  # and the `connection-*` scenarios prove each direction from a NEW
-  # E2E:CONNECTION line. The indicator rendering itself is still unasserted.
+  # and the `connection-*` scenarios prove a direction from a NEW
+  # E2E:CONNECTION line. Wi-Fi -> offline has no such line to prove: the app
+  # cannot make that transition, so its scenario stays unverified.
   - id: communication.transition-indicators
     reason: >-
-      The transition itself is covered by connection-ble-wifi,
-      connection-ble-offline and connection-wifi-offline, and each of those
-      asserts the NEW E2E:CONNECTION line the indicator is driven from. What is
-      not asserted is the rendered indicator and the settings-menu "Connection
-      mode" value: no trace field carries either, and the harness has no text or
-      region assertion, so they are captured as screenshots and listed in the
-      scenarios' manual_checks. Verify them by reviewing those captures on the
-      VM.
+      The transition itself is covered for BLE <-> Wi-Fi and BLE <-> offline by
+      connection-ble-wifi and connection-ble-offline, and each asserts the NEW
+      E2E:CONNECTION line the indicator is driven from. Two gaps remain. First,
+      the rendered indicator and the settings-menu "Connection mode" value have
+      no trace field, so they are captured as screenshots and listed in the
+      scenarios' manual_checks. Second, Wi-Fi -> offline cannot be produced at
+      all: after the app is in WIFI_CONNECTED nothing moves it to OFFLINE
+      (updateStateAndUi is private, a poll never re-checks Wi-Fi, and
+      hadSuccessfulConnectionWithinLimit() is never called), so
+      connection-wifi-offline is left unverified with that finding rather than
+      weakened. Verify the captures on the VM.
 
   # ---- Settings
   - id: settings.every-setting
@@ -369,11 +373,12 @@ waivers:
       after inactivity cannot be expressed in one scenario.
   - id: lifecycle.connection-return
     reason: >-
-      Returning to the phone is covered for the BLE and Wi-Fi paths by the
-      `connection-*` scenarios (a NEW E2E:CONNECTION line plus resumed polls),
-      but "behaviour after the phone or network returns" also includes the
-      error-view and latency path after a long outage first; that part still
-      needs a scenario of its own.
+      Returning to the phone is exercised for the BLE path by
+      connection-ble-offline (a NEW E2E:CONNECTION line plus resumed polls), but
+      this entry also includes the error-view and latency path after a long
+      outage first; that part still needs a scenario of its own. The Wi-Fi return
+      path is not observable for the same reason as Wi-Fi -> offline: the app
+      does not leave WIFI_CONNECTED, so there is no return transition to prove.
 
   # ---- Localization
   - id: localisation.fallback

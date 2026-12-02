@@ -1,4 +1,4 @@
-﻿# Extended: BLE <-> Wi-Fi while the app runs.
+# Extended: BLE <-> Wi-Fi while the app runs.
 #
 # This is the first scenario that changes the communication mode *mid-run*:
 # `mode: ble` only sets how the app starts. The switch is made through the

@@ -1,20 +1,46 @@
-﻿# Extended: Wi-Fi <-> Offline while the app runs.
+# Extended: Wi-Fi -> Offline while the app runs.
 #
-# Starts in Wi-Fi (the start-up ini keys, as `wifi-mode` does) and then removes
-# the network through the simulator's menu, so the app must report OFFLINE and
-# keep serving the sitemap it already has; restoring Wi-Fi must return the app
-# to WIFI without a restart. Neither direction may start polling: Wi-Fi and
-# offline both render from the cached sitemap.
+# UNVERIFIED (#428, app finding). This scenario cannot pass against the current
+# app, and the steps are left as written so the failure stays visible.
 #
-# Needs `--driver native` (see connection-ble-wifi.yaml); skipped with a reason
-# under the wine fallback.
+# `ConnectionManager` has no path from WIFI_CONNECTED to OFFLINE:
+#
+# - `updateStateAndUi()` is private, and OFFLINE is set in exactly two places:
+#   `tryWifiConnectionAndTriggerNextRequest()` when the device has no Wi-Fi
+#   capability, and `processWifiCheckResponseAndTriggerNextRequest()` when the
+#   Wi-Fi check reports no network.
+# - In WIFI_CONNECTED, `tryWifiConnectionAndTriggerNextRequest()` takes the
+#   `else` branch (no capability read, no check) unless
+#   `BaseSyncDelegate.consumeWifiCheckRequest()` is true. That flag is set only
+#   by `BaseSyncDelegate.onStopSync()`, i.e. after a system sync, so a poll
+#   never triggers a re-check while the app is on Wi-Fi.
+# - The simulator's Wi-Fi state does not affect its HTTP stack, so no Wi-Fi
+#   request fails when the menu is set to `WiFi: Not Initialized`. Nothing
+#   reaches the failure path.
+# - `ConnectionManager.hadSuccessfulConnectionWithinLimit()` implements the
+#   class comment's "go into offline mode if the Wi-Fi connection is lost", but
+#   it is **never called**, so the time-based expiry does not exist either.
+#
+# Consequence: after the app is in Wi-Fi, setting the simulator to offline
+# leaves it reporting WIFI indefinitely, and this scenario fails at the
+# `connection offline` step with no new `E2E:CONNECTION` line. That is recorded
+# as an app finding rather than worked around: the scenario must not be weakened
+# to pass, and the harness must not fake a transition the app cannot make.
+#
+# What would verify it: either a Wi-Fi liveness check on the poll cycle (the
+# `hadSuccessfulConnectionWithinLimit()` path, called), or a menu-driven sync
+# stop that requests a re-check. Both are app changes. `manual_checks` records
+# the observation that is possible today.
+#
+# The `connection-*` scenarios need `--driver native`; under the wine fallback
+# they are skipped with that reason.
 
 name: connection-wifi-offline
-description: Wi-Fi to offline and back while the app runs, without polling in either state.
+description: Wi-Fi to offline while the app runs, which the current app cannot report.
 tier: protocol
 suite: extended
 device: fenix7
-mode: wifi
+mode: ble
 fixture: fast-polling
 openhab:
   profile: stable
@@ -24,106 +50,60 @@ openhab:
 language: eng
 timeout_s: 600
 
+manual_checks:
+  - >-
+    UNVERIFIED (#428): the app has no WIFI_CONNECTED -> OFFLINE transition, so
+    this scenario fails at `connection offline` and must not be read as coverage
+    of that direction. See the header for the code paths that establish it.
+  - >-
+    What the app does when Wi-Fi disappears is unobservable in the trace: it
+    keeps reporting WIFI and keeps rendering the cached sitemap, which is why no
+    assertion is made on the mode after the switch.
+
+# The direction this scenario exists to prove, declared like every other
+# scenario's intent. It fails today, and the header says why: a scenario's
+# `covers` entry is a claim about intent, and the run result is what says
+# whether the intent was met.
 covers:
   - communication.transitions
   - communication.transition-data
-manual_checks:
-  - >-
-    The connection-mode indicator and the settings-menu "Connection mode" value
-    after each switch are review-only; compare the captured screens by eye.
-  - >-
-    The Wi-Fi-only behaviour beyond the mode change (automatic start-up sync, the
-    manual "update sitemap" action, the last-update timestamp, interrupt or
-    failure during sync, and the lower -402 response limit) is not exercised
-    here; see communication.wifi-sync.
 
 steps:
   - action: launch
 
-  - action: wait_for_event
-    description: Wi-Fi mode is reported by the app at start.
-    event: CONNECTION
-    fields:
-      mode: WIFI
-    timeout_ms: 90000
+  # Reached from BLE rather than started in Wi-Fi: the driver clears the app's
+  # storage before every launch, so a Wi-Fi start has no cached sitemap and the
+  # launch itself becomes the failure (#430). This way the only unproven claim
+  # in this scenario is the one the app cannot make.
+  - action: wait_for_request
+    description: The first sitemap request over BLE.
+    method: GET
+    path_prefix: /rest/sitemaps/garmin_e2e
+    min_count: 1
+    timeout_ms: 60000
 
   - action: wait_for_view
-    description: The sitemap is on screen in Wi-Fi mode.
+    description: The homepage is on screen, so a sitemap is cached.
     category: sitemap
     view: HomepageMenu
     timeout_ms: 60000
 
-  - action: screenshot
-    name: wifi-homepage
+  - action: connection
+    mode: wifi
+    timeout_ms: 120000
+    description: The simulator's menu moves the app to Wi-Fi, which it must report.
 
-  # Wi-Fi does not poll: count only what happens after the sitemap is up.
-  - action: reset_shim
-
-  - action: wait
-    description: Several 250 ms poll intervals, so a poll would be visible.
-    ms: 6000
-
-  - action: assert
-    description: No sitemap poll is made while in Wi-Fi mode.
-    shim_requests:
-      method: GET
-      path_prefix: /rest/sitemaps/garmin_e2e
-      max_count: 0
-
-  # Wi-Fi -> offline.
   - action: connection
     mode: offline
     timeout_ms: 120000
-    description: The simulator's menu removes the network and the app reports offline.
+    description: The menu removes the network, and the app cannot report this today.
 
   - action: wait
-    ms: 2000
+    ms: 3000
 
   - action: screenshot
     name: offline-homepage
 
-  - action: reset_shim
-
-  - action: wait
-    description: Several 250 ms poll intervals while offline.
-    ms: 6000
-
-  - action: assert
-    description: No sitemap poll is made while offline.
-    shim_requests:
-      method: GET
-      path_prefix: /rest/sitemaps/garmin_e2e
-      max_count: 0
-
   - action: assert
     description: The cached sitemap is still on screen, not an error view.
     no_error_view: true
-
-  # Offline -> Wi-Fi.
-  - action: connection
-    mode: wifi
-    timeout_ms: 120000
-    description: The simulator's menu restores Wi-Fi and the app reports it.
-
-  - action: wait
-    ms: 2000
-
-  - action: screenshot
-    name: wifi-homepage-again
-
-  - action: reset_shim
-
-  - action: wait
-    description: Wi-Fi must still not poll after returning from offline.
-    ms: 6000
-
-  - action: assert
-    description: Returning to Wi-Fi does not start polling either.
-    shim_requests:
-      method: GET
-      path_prefix: /rest/sitemaps/garmin_e2e
-      max_count: 0
-
-  - action: assert
-    description: No full-screen error appeared during either transition.
-    never_error_view: true

@@ -1,10 +1,20 @@
-﻿# Extended: BLE <-> Offline while the app runs.
+# Extended: BLE <-> Offline while the app runs.
 #
 # Offline means neither the phone nor Wi-Fi is available; the simulator menu is
 # set to BLE: Not Connected and Wi-Fi: Not Initialized, which is the same state
 # the `offline` start-up ini keys produce. The app must report OFFLINE, keep
 # rendering the cached sitemap, refuse a command with the offline toast, and
 # return to BLE with polling when the phone comes back.
+#
+# Starting in BLE matters: the driver clears the app's storage before every
+# launch, so an app that *starts* offline has no cached sitemap and shows the
+# `S:OFFLINE` error view instead of a menu (#430). Reaching offline from a
+# successful BLE poll is the only way to have a rendered page to select on.
+#
+# The fixture `garmin_offline` has one top-level `Switch`, so a single press
+# selects the control. A control inside a `Frame` needs a second press that can
+# land on a `LoadingMenuItem` while the page is still being built, which is a
+# scenario bug, not app behaviour.
 #
 # Needs `--driver native` (see connection-ble-wifi.yaml); skipped with a reason
 # under the wine fallback.
@@ -18,9 +28,10 @@ mode: ble
 fixture: fast-polling
 openhab:
   profile: stable
-  sitemap: garmin_commands
+  sitemap: garmin_offline
   items:
     E2E_Toggle: "OFF"
+    E2E_Temperature: "18.5"
 language: eng
 timeout_s: 600
 
@@ -31,13 +42,14 @@ covers:
 manual_checks:
   - >-
     The connection-mode indicator and the settings-menu "Connection mode" value
-    after each switch are review-only; compare the captured screens by eye.
+    after each switch are review-only; compare `ble-homepage`, `offline-homepage`
+    and `ble-homepage-again` by eye.
   - >-
-    The toast text is localised, so only its stable id is asserted; whether the
-    drawn text is the expected translation is a manual check.
+    The toast text is localised, so only its stable id (`UI:03`) is asserted;
+    whether the drawn text is the expected translation is a manual check.
 
 settings:
-  sitemap_0: garmin_commands
+  sitemap_0: garmin_offline
 
 steps:
   - action: launch
@@ -45,12 +57,12 @@ steps:
   - action: wait_for_request
     description: The first sitemap request over BLE.
     method: GET
-    path_prefix: /rest/sitemaps/garmin_commands
+    path_prefix: /rest/sitemaps/garmin_offline
     min_count: 1
     timeout_ms: 60000
 
   - action: wait_for_view
-    description: The commands homepage is on screen before the switch.
+    description: The homepage is on screen, so a sitemap is cached.
     category: sitemap
     view: HomepageMenu
     timeout_ms: 60000
@@ -80,28 +92,20 @@ steps:
     description: No sitemap poll is made while the app is offline.
     shim_requests:
       method: GET
-      path_prefix: /rest/sitemaps/garmin_commands
+      path_prefix: /rest/sitemaps/garmin_offline
       max_count: 0
 
   - action: assert
     description: The cached sitemap is still on screen, not an error view.
     no_error_view: true
 
-  # Offline command attempt. The first frame is the "Widgets" frame, so the
-  # first select opens its page and the second selects the toggle. Offline, the
-  # app must refuse with the stable `offline` select result and the
-  # `offline-command` toast, and send nothing.
+  # Offline command attempt. The homepage element is the toggle, so a single
+  # press selects it; `expect: input` requires the app's own event, so a press
+  # that never reached the delegate cannot pass as a refusal.
   - action: press
     button: ENTER
-
-  - action: wait_for_view
-    description: The Widgets frame page is open before selecting its element.
-    category: sitemap
-    view: PageMenu
-    timeout_ms: 30000
-
-  - action: press
-    button: ENTER
+    expect: input
+    timeout_ms: 8000
 
   - action: wait_for_event
     description: The app refused the command because it is offline.
@@ -111,10 +115,22 @@ steps:
     timeout_ms: 30000
 
   - action: wait_for_event
+    description: The offline command error is classified as a temporary UI error.
+    event: ERROR
+    fields:
+      kind: temporary
+      id: offline-command
+      source: ui
+    timeout_ms: 30000
+
+  # The toast id comes from `E2ETraceExceptions.errorId()`: an
+  # OfflineCommandException maps to the stable `UI:03`, not to its exception
+  # identifier `offline-command` (which the ERROR event carries).
+  - action: wait_for_event
     description: The offline command toast is shown, by stable id.
     event: TOAST
     fields:
-      id: offline-command
+      id: "UI:03"
     timeout_ms: 30000
 
   - action: assert
@@ -135,7 +151,7 @@ steps:
   - action: wait_for_request
     description: Polling resumes over BLE.
     method: GET
-    path_prefix: /rest/sitemaps/garmin_commands
+    path_prefix: /rest/sitemaps/garmin_offline
     min_count: 2
     timeout_ms: 60000
 

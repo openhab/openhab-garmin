@@ -1,0 +1,21 @@
+// Offline-command fixture for the E2E harness.
+//
+// One control on the homepage and nothing else. The offline-command scenarios
+// (`extended/connection-ble-offline`) must select a control while the app is
+// offline, and every extra level of navigation is a chance to select the wrong
+// row: a top-level `Switch` is reachable with one press, whereas a control
+// inside a `Frame` needs a second press that can land on a `LoadingMenuItem`
+// while the page's items are still being built.
+//
+// The element deliberately has no `mappings` and no linked page, so selecting it
+// reaches `WidgetMenuItem.onSelect()`'s connection check directly and cannot
+// open a submenu first.
+//
+// Size matters: the Connect IQ simulator rejects a JSON response above 16 KiB
+// with -402 (measured; see tests/docs/fixture-limits.md).
+
+sitemap garmin_offline label="Offline" {
+
+	Switch item=E2E_Toggle label="Toggle Switch"
+	Text item=E2E_Temperature label="Temperature"
+}
