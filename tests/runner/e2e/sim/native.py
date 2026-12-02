@@ -179,9 +179,16 @@ ENV_NATIVE_ACTIVATE_CHILD = "E2E_NATIVE_ACTIVATE_CHILD"
 #: pointer; ``top`` and ``child`` move **and click** through
 #: ``xdotool mousemove --window <id> ... click 1`` so the target is explicit.
 #:
-#: Measured at `bbe48c6`: the pointer resolves to the content child (`4194566`) while
-#: the launch worked earlier, so "which window the event reaches" is the last variable
-#: that has not been isolated. One run per value answers it.
+#: Measured at `285a945`: with an explicit window the launch works and
+#: `connection-ble-wifi` passed twice, so an absolute move was never putting the click
+#: on the button. The default is ``top`` - the window this driver activates, and the
+#: frame every coordinate here is measured in - with ``child`` as the escape hatch.
+#:
+#: Measured at `285a945` as well: ``child`` must be the id resolved at **readiness**,
+#: not per press. A per-press scan picked `4195028` (a menu popup covering the canvas
+#: at that moment) instead of the content child `4194566`, so the coordinates and the
+#: id described different windows.
+DEFAULT_CLICK_WINDOW = "top"
 ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
 
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
@@ -512,6 +519,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: ``_prepare_press_frame``.
         self._press_origin: Optional[Tuple[int, int]] = None
         self._hit_area_space_logged = False
+        #: The window that receives a click, resolved once at readiness. Re-resolving
+        #: it per press let a menu popup covering the canvas be picked as the target
+        #: (measured at `285a945`: `4195028` instead of the content child `4194566`).
+        self._input_window: Optional[str] = None
 
     # -- capability probe --------------------------------------------------
     @classmethod
@@ -1230,30 +1241,43 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return best[1] if best is not None else window
 
     def _click_at(self, window: str, x: int, y: int, *, action: str) -> None:
-        """Click a point, optionally on an explicitly chosen window.
+        """Click a point, on an explicitly chosen window.
 
-        ``E2E_NATIVE_CLICK_WINDOW=top|child`` moves and clicks through
-        ``xdotool mousemove --window <id> <wx> <wy> click 1``, so the event's target is
-        a decision rather than whatever the pointer happens to be over - which is the
-        one variable the earlier runs could not isolate.
+        ``x`` and ``y`` are **window** coordinates of the simulator top level - the
+        frame ``_press_point`` and the mappers produce - so they are used unchanged for
+        ``--window <top level>``. The content child's own origin is subtracted only when
+        the child is the target, because ``--window <id>`` interprets its coordinates
+        relative to *that* window: subtracting the top level's origin from a point that
+        is already window-relative produced `mousemove --window 4195028 -24 -98` at
+        `285a945`.
+
+        Measured at `285a945`: with an explicit window the launch works where the
+        absolute move never put the click on the button, so ``top`` is the default and
+        ``child`` remains the escape hatch.
         """
         choice = os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
-        if choice in ("", "absolute"):
+        if choice == "absolute":
             return super()._click_at(window, x, y, action=action)
+        choice = choice or DEFAULT_CLICK_WINDOW
         if choice not in ("top", "child"):
             raise DriverError(
-                f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child, "
-                "absolute or empty"
+                f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child or "
+                "absolute"
             )
-        geometry = self._geometry(window)
-        target = str(window) if choice == "top" else self._input_child(window)
-        window_x = x - geometry.get("x", 0)
-        window_y = y - geometry.get("y", 0)
+        target, kind = self._click_target(window, choice)
+        window_x, window_y = self._click_offset(target, x, y, window)
+        if window_x < 0 or window_y < 0:
+            raise DriverError(
+                f"the click point ({x},{y}) in the simulator window maps to "
+                f"({window_x},{window_y}) in window {target} ({kind}), which cannot be "
+                "negative: the point and the window are in different frames.\n"
+                f"{self._describe_window_text(target)}"
+            )
         command = [
             "xdotool",
             "mousemove",
             "--window",
-            target,
+            str(target),
             str(window_x),
             str(window_y),
             "click",
@@ -1261,10 +1285,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         ]
         self._run(command, check=True, action=f"{action} (click window {target})")
         location = self._mouse_location()
-        kind = "content child" if target != str(window) else "top level"
         detail = (
             f"click target: window {target} ({kind}) at window "
-            f"({window_x},{window_y}); screen ({x},{y})"
+            f"({window_x},{window_y}); {self._describe_window_text(target)}"
         )
         if location is not None:
             detail += (
@@ -1272,6 +1295,37 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 f"({location['x']},{location['y']})"
             )
         self._record(detail)
+
+    def _click_target(self, window: str, choice: str) -> Tuple[str, str]:
+        """The window to click and how it was chosen."""
+        if choice == "top":
+            return str(window), "top level, the default"
+        if self._input_window is None:
+            self._input_window = self._input_child(str(window))
+        return self._input_window, "content child, resolved at readiness"
+
+    def _click_offset(
+        self, target: str, x: int, y: int, top: str
+    ) -> Tuple[int, int]:
+        """Window coordinates of ``target`` for a point given in top-level frames."""
+        if str(target) == str(top):
+            return int(x), int(y)
+        top_geometry = self._geometry(top)
+        stats = self._map_state(int(target))
+        geometry = parse_window_stats(stats) if stats else None
+        if geometry is None:
+            raise DriverError(
+                f"could not read the geometry of click target {target}:\n{stats}"
+            )
+        return (
+            int(x) + top_geometry.get("x", 0) - geometry.get("x", 0),
+            int(y) + top_geometry.get("y", 0) - geometry.get("y", 0),
+        )
+
+    def _describe_window_text(self, window: str) -> str:
+        """Geometry and class/name for a window, for a log line."""
+        description, _ = self._describe_window(int(window))
+        return description
 
     def _activation_target(self, window: str) -> str:
         """Which window to activate: the top level, or its content child."""
@@ -1998,10 +2052,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                     "this by design, so it is still chrome"
                 )
         self._permanent_windows = viewable
+        child = self._input_child(str(getattr(self, "_window", "") or ""))
+        self._input_window = child
         line = (
             f"simulator windows: {len(viewable)} permanent viewable child(ren) "
             f"{viewable or 'none'} ({'; '.join(descriptions) or 'none'}) (excluded "
-            "from the menu leak check)"
+            "from the menu leak check); input window "
+            f"{child}, resolved once here and reused for every press"
         )
         self._record(line)
         return line

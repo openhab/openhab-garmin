@@ -1018,13 +1018,13 @@ def test_the_click_window_switch_targets_the_top_level(
     monkeypatch.setattr(driver, "_mouse_location", lambda: None)
     monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "top")
 
-    driver._click_at("2097164", 401, 579, action="press DOWN")
+    driver._click_at("2097164", 21, 336, action="press DOWN")
 
     click = [command for command in sent if "--window" in command]
     assert click, "the click must name a window"
     assert "--window 2097164 21 336 click 1" in click[0]
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "click target: window 2097164 (top level) at window (21,336)" in log
+    assert "click target: window 2097164 (top level" in log
 
 
 def test_the_click_window_switch_targets_the_content_child(
@@ -1066,12 +1066,15 @@ def test_the_click_window_switch_targets_the_content_child(
     monkeypatch.setattr(driver, "_mouse_location", lambda: None)
     monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "child")
 
-    driver._click_at("2097164", 401, 579, action="press DOWN")
+    driver._click_at("2097164", 21, 336, action="press DOWN")
 
     click = [command for command in sent if "--window" in command]
-    assert click and "--window 4194566 21 336 click 1" in click[0]
+    assert click and "--window 4194566 23 338 click 1" in click[0], (
+        "the child's own origin is subtracted, so the point is its frame"
+    )
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "click target: window 4194566 (content child) at window (21,336)" in log
+    assert "click target: window 4194566 (content child" in log
+    assert "at window (23,338)" in log
 
 
 def test_an_unknown_click_target_is_refused(tmp_path: Path, monkeypatch) -> None:
@@ -1084,7 +1087,7 @@ def test_an_unknown_click_target_is_refused(tmp_path: Path, monkeypatch) -> None
     with pytest.raises(DriverError) as error:
         driver._click_at("2097164", 1, 1, action="press DOWN")
 
-    assert "is not one of top, child, absolute or empty" in str(error.value)
+    assert "is not one of top, child or absolute" in str(error.value)
 
 
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
