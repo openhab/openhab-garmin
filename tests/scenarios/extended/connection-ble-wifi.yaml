@@ -13,6 +13,16 @@
 # there is no X-visible menu to drive; the scenario is reported **skipped** with
 # that reason, never passed.
 #
+# The driver proves each menu action opened before it sends any arrow, and fails
+# the step ("the menu did not open after N attempt(s)") instead of waiting for a
+# mode change that was never requested. Recorded evidence: BLE -> Wi-Fi has
+# opened the menu on every VM run (seven viewable popups). The return leg,
+# Wi-Fi -> BLE, has never been observed to open a popup; earlier runs reported
+# `popup window(s) none` and passed only because the app reported BLE anyway.
+# Until a run shows the guard opening that menu, treat Wi-Fi -> BLE as **not
+# proven** by this scenario and read the driver log for
+# `menu opened by ... on attempt ...` on both legs.
+#
 # The painted mode indicator and the settings-menu "Connection mode" value are
 # visual: the harness has no text assertion, so they are captured for review and
 # listed in manual_checks. The mode change that feeds them is asserted.

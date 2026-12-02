@@ -328,23 +328,35 @@ waivers:
   # ---- Communication transitions
   # The mode keys are read by simulator.ini at start, so `wine` can prove
   # "starts in X" (`restart_in_mode`) but not "transitions to X while running".
-  # The native driver scripts the simulator's menu for that (`sim/menus.py`),
-  # and the three `connection-*` scenarios prove each direction from a NEW
-  # E2E:CONNECTION line. The indicator rendering itself is still unasserted.
+  # The native driver scripts the simulator's menu for that (`sim/menus.py`).
+  # `communication.transitions` is covered by connection-ble-wifi and
+  # connection-ble-offline, and each asserts a NEW E2E:CONNECTION line after the
+  # menu action. What that proves per direction is recorded below and in
+  # tests/docs/simulator-driver.md: a menu leg the driver never opened used to
+  # reach the expected mode anyway, so a green run is only proof from a run whose
+  # driver log shows the menu opening for that selection. The indicator rendering
+  # itself is still unattested.
   - id: communication.transition-indicators
     reason: >-
-      The transition is covered for BLE <-> Wi-Fi by connection-ble-wifi and for
-      BLE <-> offline by connection-ble-offline, and each asserts the NEW
-      E2E:CONNECTION line the indicator is driven from. Two gaps remain. The
-      rendered indicator and the settings-menu "Connection mode" value have no
-      trace field, so they are captured as screenshots and listed in the
-      scenarios' manual_checks. And Wi-Fi -> offline is **not proven**: the app
-      changes state on a poll tick that reads the Wi-Fi capability first, and in
-      WIFI_CONNECTED it does not poll, so whether a tick arrives is not under the
-      harness's control (measured: one pass at d8b9490, one failure at f7217d2 on
-      identical connection code). The scenario was removed rather than left to
-      pass half the time; see tests/docs/simulator-driver.md, "Wi-Fi to offline
-      is reachable but not deterministic".
+      The rendered indicator and the settings-menu "Connection mode" value have
+      no trace field, so they are captured as screenshots and listed in the
+      scenarios' manual_checks; only the E2E:CONNECTION line that drives them is
+      asserted. Which directions that line proves, from the VM runs so far:
+      BLE -> Wi-Fi is proven (three runs, each with a new
+      E2E:CONNECTION;mode=WIFI and seven viewable menu popups); BLE -> offline is
+      proven (new E2E:CONNECTION;mode=OFFLINE). Wi-Fi -> BLE and offline -> BLE
+      are **not proven**: at bd3af54 that second selection logged "popup window(s)
+      none" in every run, pass or fail, so the app reported BLE without the menu
+      having been driven. The driver now refuses to send an arrow into a menu it
+      has not observed to open, so a green run at that head proves the leg or
+      fails; a run before it does not. Wi-Fi -> offline is **not proven** either:
+      the app changes state on a poll tick that reads the Wi-Fi capability first,
+      and in WIFI_CONNECTED it does not poll, so whether a tick arrives is not
+      under the harness's control (measured: one pass at d8b9490, one failure at
+      f7217d2 on identical connection code). That scenario was removed rather
+      than left to pass half the time; see tests/docs/simulator-driver.md,
+      "Wi-Fi to offline is reachable but not deterministic" and "A menu action is
+      only sent into a menu that is open".
 
   # ---- Settings
   - id: settings.every-setting
@@ -375,9 +387,11 @@ waivers:
     reason: >-
       Returning to the phone is exercised for the BLE path by
       connection-ble-offline (a NEW E2E:CONNECTION line plus resumed polls), but
-      this entry also includes the error-view and latency path after a long
-      outage first; that part still needs a scenario of its own. The Wi-Fi return
-      path is not proven for the reason recorded on
+      the menu leg that would prove it was never observed to open before the
+      open guard landed, so treat it as unproven until a run logs the menu
+      opening for that selection. This entry also includes the error-view and
+      latency path after a long outage first; that part still needs a scenario of
+      its own. The Wi-Fi return path is not proven for the reason recorded on
       communication.transition-indicators.
 
   # ---- Localization

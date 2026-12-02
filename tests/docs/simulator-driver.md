@@ -1342,12 +1342,60 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
 | launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app; declared hit areas remain as fallbacks |
 | language | the ini is read back after writing: `eng` must have no `Language` key and a requested code must have its numeric index, or the start fails instead of running in a stale language |
-| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. After the keys it closes any menu window that is still **viewable** (a root-child listing is not proof: a closed popup stays listed) and records the focus state; a press that reaches nothing then reports the viewable windows through `input_diagnostics()` |
+| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. Each of the two selections is driven **and proven separately**: any viewable popup is closed first, the accelerator is retried until a new viewable popup is observed, and the popup is closed and re-checked before the next selection. Nothing is sent into a menu that is not open — exhausting the retries fails the step naming the window list, the focus state and the two accelerator variants that were tried (see "A menu action is only sent into a menu that is open") |
 
 The driver never claims that a menu action worked. It sends the keys, records
 the popup windows that appeared (X can see them natively) and returns that
 evidence; `_do_connection` in `e2e/engine.py` fails the step unless the app
 prints a new `E2E:CONNECTION;mode=<target>` after it.
+
+### A menu action is only sent into a menu that is open
+
+Measured on the VM at `bd3af54`, on both transition scenarios: the `alt+s`
+accelerator that opens `Settings` **sometimes does nothing**, and the driver then
+sent `Down Down Down Right ...` into the app window and waited 120 s for a
+`E2E:CONNECTION` that had never been requested — a failure message that blamed
+the app's connection mode for a menu that never opened.
+
+```text
+connection menu: Settings -> Connection Type -> WiFi -> Connected <- alt+s …; popup window(s) none
+connection menu: Settings -> Connection Type -> BLE  -> Not Connected <- alt+s …; popup window(s) none
+FAILED step 4 (connection): no new E2E:CONNECTION;mode=WIFI within 120s
+```
+
+The same log also showed that the **second** selection of every pair reported
+`popup window(s) none` in every run, pass or fail: the return leg was never
+driven by the menu, and the scenarios passed that step only because the app
+reported the starting mode anyway.
+
+So each selection is now evidence-gated:
+
+1. Close any popup that is still **viewable** before starting (`Escape`, bounded,
+   re-checked by map state).
+1. Focus the window and send the accelerator, retrying up to
+   `MENU_OPEN_ATTEMPTS` times with the two measured variants — a single tap, and
+   `Alt` held around the letter — until a **new viewable** window appears within
+   `MENU_OPEN_TIMEOUT_S`.
+1. Send the arrows only once that has been observed, then close and re-check.
+1. Exhausting the retries raises `the simulator's menu did not open after 3
+   attempt(s), so no arrow was sent`, with each attempt's window list, the
+   viewable set and the reported X focus.
+
+Each selection is logged as `menu opened by <variant> on attempt <n>: viewable
+window(s) [...]`, so a run states for every leg whether the menu was actually
+driven. That distinction is what makes the coverage claim honest: at `bd3af54`
+only BLE → Wi-Fi is **proven** by a menu popup. Wi-Fi → BLE and offline → BLE
+are inferred from the app's mode report until a run logs an open for those
+selections.
+
+Without a window manager, GTK reaches the menu bar only when the simulator holds
+the X input focus, which is the likely cause of the intermittent accelerator. Two
+levers were considered and neither is adopted here, because neither was measured:
+a minimal window manager (`openbox`; `matchbox` is recorded as breaking the
+display rectangle) to make one window active, and `xdotool windowactivate`, which
+needs a window manager and is therefore unavailable. If the retries keep firing
+on the VM, measuring `openbox` is the next step — and the retries stay as the
+guard either way.
 
 ### Input after the simulator's own menu
 
@@ -1652,10 +1700,23 @@ code. `consumeWifiCheckRequest()` only governs the check branch below it.
 
 The scenario is therefore **removed** rather than left as a step that passes half
 the time: a coin flip teaches people to re-run until green, which is worse than a
-red step. `communication.transitions` stays covered by `connection-ble-wifi` and
-`connection-ble-offline`, which assert both directions around BLE and have passed
-repeatedly; the Wi-Fi → offline direction is recorded as **not proven**, and the
-waiver for `communication.transition-indicators` says so.
+red step. What the two scenarios prove is narrower than "both directions around
+BLE", and the coverage entries say so:
+
+| Transition | Status | Evidence |
+| --- | --- | --- |
+| BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
+| BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
+| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it |
+| offline → BLE | **not proven** | same reason, same leg |
+| Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
+
+`communication.transitions` is therefore marked covered for the BLE → Wi-Fi and
+BLE → offline directions only; the return legs and Wi-Fi → offline stay
+unverified with those reasons, and the waiver for
+`communication.transition-indicators` says so. The open guard makes a run state
+which legs it actually drove, so the next VM run can settle them instead of
+inferring them from the app's mode report.
 
 Making it deterministic needs a way to force a poll tick. Two candidates, both
 untested here: drive the settings menu's "update sitemap over Wi-Fi" action,

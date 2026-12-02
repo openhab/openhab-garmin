@@ -72,11 +72,11 @@ from .base import CONNECTION_TRACE_MODES, DriverError
 from .menus import (
     connection_menu_selections,
     menu_key_plan,
-    new_window_ids,
 )
 from .wine import (
     DEFAULT_KEY_DELAY_MS,
     DEFAULT_READY_TIMEOUT,
+    KEY_HOLD_S,
     MODE_INI_VALUES,
     ScreenRect,
     WineSimulatorDriver,
@@ -90,6 +90,8 @@ from .wine import (
     png_problem,
     tail,
     xdotool_key_command,
+    xdotool_keydown_command,
+    xdotool_keyup_command,
     xwininfo_id_command,
 )
 
@@ -130,6 +132,18 @@ ENV_NATIVE_SCREEN_RECT = "E2E_NATIVE_SCREEN_RECT"
 #: waited for.
 MENU_CLOSE_ATTEMPTS = 3
 MENU_CLOSE_TIMEOUT_S = 2.0
+
+#: How many times the Settings mnemonic is sent before the menu is declared not
+#: to have opened, and how long each attempt waits for a viewable popup. The
+#: accelerator is unreliable without a window manager, so it is retried rather
+#: than trusted, and no arrow is ever sent into a menu that is not open.
+MENU_OPEN_ATTEMPTS = 3
+MENU_OPEN_TIMEOUT_S = 2.0
+
+#: How the mnemonic is sent, cycled per attempt: a single ``key`` tap, then Alt
+#: held around the letter. Both are ordinary GTK activation paths; the driver
+#: records which one worked so an unreliable one is visible in the log.
+MENU_OPEN_VARIANTS: Tuple[str, ...] = ("tap", "hold")
 
 #: How long the lock sweep waits after TERM and after KILL before removing the
 #: lock anyway. A stale lock makes the simulator exit with code 255, so the file
@@ -905,12 +919,16 @@ class NativeSimulatorDriver(WineSimulatorDriver):
 
         Each mode needs two selections (Wi-Fi first, then BLE) so the app never
         observes a half-applied target; see ``menus.CONNECTION_END_STATES``.
-        Every key is sent to the focused simulator window with ``xdotool``, and
-        the windows that appear after the mnemonic are recorded: on the native
-        build a GTK popup is a real X window, which is the evidence Wine cannot
-        provide.
 
-        The effect is *not* claimed here. The engine requires a new
+        Every selection is **driven and proven separately**: the menu must be
+        observed to open (a new *viewable* X window) before any arrow is sent,
+        and it must be observed to close before the next selection starts. A
+        run that reported `popup window(s) none` and then sent arrows blind used
+        to wait 120 s for a mode change that was never requested, and the failure
+        blamed the app; without a window manager, `alt+s` only reaches the
+        menubar when the simulator happens to hold the X focus.
+
+        The effect is still *not* claimed here. The engine requires a new
         ``E2E:CONNECTION;mode=<target>`` line from the app and fails the step
         without it (the lesson from #421: a click that returns 0 is not proof).
         """
@@ -920,31 +938,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
         window = self._require_window()
         self._focus_window(window)
-        # Baseline for the leftover-window check: any window id that appears
-        # after a menu action and is still mapped afterwards is a menu that did
-        # not close, and a click at a canvas point could land on it instead of
-        # the simulator.
+        # Baseline for the open/close checks: only windows that appear after this
+        # point belong to the menu action.
         baseline = self._children_ids()
-        evidence: List[str] = []
-        for selection in connection_menu_selections(mode):
-            keys = menu_key_plan(selection)
-            before = self._children_ids()
-            for keysym in keys:
-                self._run(
-                    xdotool_key_command(keysym, 1),
-                    action=f"menu key {keysym}",
-                )
-                time.sleep(DEFAULT_KEY_DELAY_MS / 1000.0)
-            popups = new_window_ids(before, self._children_ids())
-            detail = (
-                f"{selection.describe()} <- {' '.join(keys)}; "
-                f"popup window(s) {popups or 'none'}"
-            )
-            evidence.append(detail)
-            self._record(f"connection menu: {detail}")
-
-        restored = self._restore_input_after_menu(window, baseline)
-        evidence.append(restored)
+        evidence = [
+            self._drive_menu(window, selection, baseline)
+            for selection in connection_menu_selections(mode)
+        ]
+        evidence.append(self._restore_input_after_menu(window, baseline))
         summary = "; ".join(evidence)
         self._record(
             f"connection mode -> {mode}: {summary}. The simulator state is not "
@@ -953,8 +954,163 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
         return summary
 
+    def _drive_menu(self, window: str, selection, baseline: Sequence[int]) -> str:
+        """Open the menu, activate one item, and close the menu again.
+
+        Each step is evidence-gated: the accelerator is retried until a viewable
+        popup appears (or ``MENU_OPEN_ATTEMPTS`` is spent), and the popup is
+        closed and re-checked afterwards. Nothing is sent into a menu that is not
+        open, so a menu that fails to open fails this call instead of leaving a
+        stale arrow sequence behind.
+        """
+        keys = menu_key_plan(selection)
+        mnemonic, arrows = keys[0], keys[1:]
+        self._close_menu_windows(window, baseline)
+        opened_by, attempts = self._open_menu(window, baseline, mnemonic)
+        popups = self._viewable_menu_windows(baseline)
+        for keysym in arrows:
+            self._send_menu_key(window, keysym)
+        closed = self._close_menu_windows(window, baseline)
+        detail = (
+            f"{selection.describe()} <- {' '.join(keys)}; opened by {opened_by} "
+            f"after {attempts} attempt(s), popup window(s) {popups or 'none'}; "
+            f"{closed}"
+        )
+        self._record(f"connection menu: {detail}")
+        return detail
+
+    def _open_menu(
+        self, window: str, baseline: Sequence[int], mnemonic: str
+    ) -> Tuple[str, int]:
+        """Send the accelerator until the menu is observed to open.
+
+        Returns the variant that worked and the attempt count. Variants cover the
+        two ways this window accepts a chord: one tap, and a held key with the
+        modifier pressed around it. Retrying is what makes an unreliable
+        activation visible: every attempt is logged with the window list it saw,
+        and exhausting them fails with that history instead of sending arrows.
+        """
+        last_state = "no attempt was made"
+        for attempt in range(1, MENU_OPEN_ATTEMPTS + 1):
+            variant = MENU_OPEN_VARIANTS[(attempt - 1) % len(MENU_OPEN_VARIANTS)]
+            self._focus_window(window)
+            if variant == "tap":
+                self._run(
+                    xdotool_key_command(mnemonic, 1),
+                    action=f"open the menu ({variant})",
+                )
+            else:
+                self._send_chord(window, mnemonic)
+            opened = self._wait_for_viewable_new(window, baseline, MENU_OPEN_TIMEOUT_S)
+            if opened:
+                self._record(
+                    f"menu opened by {variant} on attempt {attempt}: "
+                    f"viewable window(s) {opened}"
+                )
+                return variant, attempt
+            last_state = (
+                f"attempt {attempt} ({variant}): {self._menu_state(baseline)}"
+            )
+            self._record(f"the menu did not open, {last_state}; retrying")
+            self._run(
+                xdotool_key_command("Escape", 1), action="reset the menu state"
+            )
+        raise DriverError(
+            "the simulator's menu did not open after "
+            f"{MENU_OPEN_ATTEMPTS} attempt(s), so no arrow was sent.\n"
+            f"  {last_state}\n"
+            f"  focus reports {self._window_focus()!r} (simulator {window})\n"
+            "Each attempt focused the window and sent the Settings mnemonic as "
+            f"one of {', '.join(MENU_OPEN_VARIANTS)}. Without a window manager GTK "
+            "reaches the menubar only when the simulator holds the X input focus, "
+            "so a persistent failure here is an activation problem, not the app's "
+            "connection mode."
+        )
+
+    def _send_chord(self, window: str, mnemonic: str) -> None:
+        """Send ``alt+<letter>`` as held keys, with the window focused.
+
+        A plain XTEST tap is not delivered to this window (measured: only the
+        held keydown/keyup reaches the app), and ``alt+s`` as a single ``key``
+        command depends on GTK's own activation. Holding Alt around the letter is
+        the form the menu bar answers even when it is only briefly focused.
+        """
+        for command, action in (
+            (xdotool_keydown_command("alt"), "hold Alt"),
+            (xdotool_key_command(mnemonic.split("+")[-1], 1), "press the mnemonic"),
+            (xdotool_keyup_command("alt"), "release Alt"),
+        ):
+            self._focus_window(window)
+            self._run(command, check=False, action=f"open the menu ({action})")
+            time.sleep(DEFAULT_KEY_DELAY_MS / 1000.0)
+
+    def _send_menu_key(self, window: str, keysym: str) -> None:
+        """Send one menu navigation key as a held key, with the window focused."""
+        self._focus_window(window)
+        self._run(
+            xdotool_keydown_command(keysym),
+            check=False,
+            action=f"menu key {keysym} down",
+        )
+        time.sleep(KEY_HOLD_S)
+        self._run(
+            xdotool_keyup_command(keysym),
+            check=False,
+            action=f"menu key {keysym} up",
+        )
+        time.sleep(DEFAULT_KEY_DELAY_MS / 1000.0)
+
+    def _menu_state(self, baseline: Sequence[int]) -> str:
+        """A one-line description of the menu-relevant windows, for a log."""
+        current = self._children_ids()
+        new = sorted(set(current) - set(baseline))
+        return (
+            f"{len(current)} child window(s), {len(new)} new "
+            f"({new or 'none'}), viewable new: "
+            f"{self._viewable_menu_windows(baseline) or 'none'}"
+        )
+
+    def _wait_for_viewable_new(
+        self, window: str, baseline: Sequence[int], timeout_s: float
+    ) -> List[int]:
+        """The viewable windows that appear within ``timeout_s``, else []."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            opened = self._viewable_menu_windows(baseline, quiet=True)
+            if opened:
+                return opened
+            time.sleep(0.1)
+        return []
+
+    def _close_menu_windows(self, window: str, baseline: Sequence[int]) -> str:
+        """Close any viewable menu window left open, and say how it went."""
+        closed = 0
+        leftovers = self._viewable_menu_windows(baseline, quiet=True)
+        while leftovers and closed < MENU_CLOSE_ATTEMPTS:
+            closed += 1
+            self._focus_window(window)
+            self._run(xdotool_key_command("Escape", 1), action="close the menu")
+            deadline = time.monotonic() + MENU_CLOSE_TIMEOUT_S
+            while time.monotonic() < deadline:
+                leftovers = self._viewable_menu_windows(baseline, quiet=True)
+                if not leftovers:
+                    break
+                time.sleep(0.1)
+        if leftovers:
+            raise DriverError(
+                "the simulator's menu is still open: window(s) "
+                f"{leftovers} are viewable after {closed} Escape(s).\n"
+                "A viewable popup sits over the device canvas and takes the "
+                "keyboard, so the next selection could not be made. Windows that "
+                "are listed but not viewable are unmapped and awaiting "
+                "destruction, which is normal."
+            )
+        return f"menu closed after {closed} Escape(s)"
+
     # -- input after the simulator's own menu ------------------------------
-    def _viewable_menu_windows(self, baseline: Sequence[int]) -> List[int]:
+    def _viewable_menu_windows(
+        self, baseline: Sequence[int], *, quiet: bool = False
+    ) -> List[int]:
         """Windows that appeared after ``baseline`` and are still **viewable**.
 
         A root-child listing only proves a window exists: a closed GTK popup
@@ -974,7 +1130,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             text = (completed.stdout or "") + (completed.stderr or "")
             if is_viewable(text):
                 open_windows.append(window)
-            else:
+            elif not quiet:
                 self._record(
                     f"menu window {window} is present but not viewable "
                     f"({parse_map_state(text) or 'no map state reported'}); it "

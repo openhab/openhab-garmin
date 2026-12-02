@@ -348,6 +348,123 @@ def test_press_diagnostics_name_viewable_windows_and_focus(
     assert "2097164" in text
 
 
+def test_a_menu_that_never_opens_fails_before_any_arrow(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The VM failure: no popup, arrows sent blind, 120 s blamed on the app."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    server = _Windows({})  # nothing ever appears
+    driver._children_ids = server.children
+    driver._window_name = lambda window: "CIQ Simulator"
+    sent: List[str] = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        return server.run(command, **kwargs)
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+
+    with pytest.raises(DriverError) as error:
+        driver.set_connection_mode("offline")
+
+    message = str(error.value)
+    assert "did not open after 3 attempt" in message
+    assert "no arrow was sent" in message
+    assert "focus reports" in message
+    # Every key sent was part of an open attempt: the mnemonic, Alt, Escape.
+    assert not any("Down" in command or "Right" in command or "Return" in command for command in sent)
+
+
+def test_the_menu_is_retried_until_it_opens(tmp_path: Path, monkeypatch) -> None:
+    """An unreliable accelerator must be retried, and the working variant named."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    state = {"opens": 0}
+
+    def children():  # noqa: ANN202
+        return [1] + ([99] if state["opens"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        verb = command[1]
+        if verb == "keydown" and command[-1] == "alt":
+            state["opens"] = 1  # the held chord works
+        elif verb == "keyup" and command[-1] == "alt":
+            pass  # releasing Alt must not close the menu
+        elif verb == "key" and "alt" in " ".join(command):
+            pass  # a single-tap chord never opens the menu on this build
+        if verb == "key" and command[-1] == "Escape":
+            state["opens"] = 0
+        window = int(command[2]) if command[0] == "xwininfo" else None
+        text = VIEWABLE if window == 99 else ""
+        return type("Completed", (), {"returncode": 0, "stdout": text, "stderr": ""})()
+
+    driver._children_ids = children
+    driver._window_name = lambda window: "CIQ Simulator"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    records: List[str] = []
+    driver._log_path = tmp_path / "driver.log"
+
+    variant, attempts = driver._open_menu("2097164", [1], "alt+s")
+
+    assert variant == "hold", "the held chord is the one that works"
+    assert attempts == 2, "the tap was tried first and failed"
+    assert "menu opened by hold on attempt 2" in (tmp_path / "driver.log").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_two_selections_are_driven_and_closed_separately(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The BLE leg used to report "popup none" and still be counted as done."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    state = {"open": False, "opens": 0, "closes": 0}
+
+    def children():  # noqa: ANN202
+        return [1] + ([99] if state["open"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        verb = command[1]
+        if verb == "keydown" and command[-1] == "alt":
+            state["open"] = True
+            state["opens"] += 1
+        elif verb == "key" and command[-1] == "Escape":
+            state["open"] = False
+            state["closes"] += 1
+        elif verb == "key" and command[-1] == "Return":
+            state["open"] = False
+        window = int(command[2]) if command[0] == "xwininfo" else None
+        text = VIEWABLE if window == 99 else ""
+        return type("Completed", (), {"returncode": 0, "stdout": text, "stderr": ""})()
+
+    driver._children_ids = children
+    driver._window_name = lambda window: "CIQ Simulator"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    driver._log_path = tmp_path / "driver.log"
+
+    evidence = driver.set_connection_mode("wifi")
+
+    assert state["opens"] == 2, "each selection opened its own menu"
+    assert "WiFi -> Connected" in evidence
+    assert "BLE -> Not Connected" in evidence
+    assert evidence.count("opened by") == 2
+    assert "popup window(s) [99]" in evidence
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the X bit is not meaningful on Windows")
 def test_the_simulator_is_made_executable_in_place(tmp_path: Path, monkeypatch) -> None:
     """Never copy the binary: its resources are resolved relative to it.
