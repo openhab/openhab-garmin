@@ -162,6 +162,18 @@ ENV_NATIVE_SETTINGS_POINT = "E2E_NATIVE_SETTINGS_POINT"
 #: the build. The labels are the only ink in that strip.
 ENV_NATIVE_MENU_BAR_HEIGHT = "E2E_NATIVE_MENU_BAR_HEIGHT"
 
+#: Measurement switch: behave as if there were no window manager - skip
+#: ``windowactivate`` and use ``windowfocus`` only. Two runs of the same head, with
+#: and without it, answer whether activation is what makes input ineffective on the
+#: glance (measured at `bbe48c6`: both the keyboard and the mouse press produce no
+#: view change at all, with correct coordinates and the window focused).
+ENV_NATIVE_NO_WM = "E2E_NATIVE_NO_WM"
+
+#: Measurement switch: activate the simulator's **content child** instead of its top
+#: level. Measured at `825c33b`, the content child is `448x609 at +378+241` around the
+#: `446x607` top level, and it is the window the pointer actually resolves to.
+ENV_NATIVE_ACTIVATE_CHILD = "E2E_NATIVE_ACTIVATE_CHILD"
+
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
 #: pixel of the strip and require this fraction of the samples to have changed
 #: between the capture before the key and the one after. Absolute tests are wrong in
@@ -1133,10 +1145,20 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         accelerator to, so the driver asks before it decides how to focus and
         logs the answer either way - the accelerator's reliability is a property
         of this environment, not a preference.
+
+        ``E2E_NATIVE_NO_WM=1`` reports none even when one is running, so the same
+        head can be measured with and without activation.
         """
         if self._wm_checked:
             return self._wm_name
         self._wm_checked = True
+        if os.environ.get(ENV_NATIVE_NO_WM, "").strip() not in ("", "0"):
+            self._wm_name = ""
+            self._record(
+                f"{ENV_NATIVE_NO_WM} is set: behaving as if there were no window "
+                "manager (windowfocus only, no windowactivate)"
+            )
+            return ""
         completed = self._run(
             ["wmctrl", "-m"], check=False, action="read the window manager"
         )
@@ -1162,6 +1184,52 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
         return parse_active_window(completed.stdout or "")
 
+    def _activation_target(self, window: str) -> str:
+        """Which window to activate: the top level, or its content child.
+
+        Measured at `825c33b`: the simulator's content child is `448x609 at +378+241`
+        around a `446x607` top level, and it is the window the pointer resolves to and
+        that receives input. ``E2E_NATIVE_ACTIVATE_CHILD=1`` activates that child
+        instead, so the same head can be measured both ways.
+        """
+        if os.environ.get(ENV_NATIVE_ACTIVATE_CHILD, "").strip() in ("", "0"):
+            return window
+        best: Optional[Tuple[int, str]] = None
+        rect = self._detected_screen_rect
+        if rect is None:
+            return window
+        centre_x = rect.x + rect.width // 2
+        centre_y = rect.y + rect.height // 2
+        for candidate in self._viewable_children():
+            stats = self._map_state(candidate)
+            geometry = parse_window_stats(stats) if stats else None
+            if geometry is None:
+                continue
+            inside = (
+                geometry.get("x", 0)
+                <= centre_x
+                < geometry.get("x", 0) + geometry.get("width", 0)
+                and geometry.get("y", 0)
+                <= centre_y
+                < geometry.get("y", 0) + geometry.get("height", 0)
+            )
+            if not inside:
+                continue
+            area = geometry.get("width", 0) * geometry.get("height", 0)
+            if best is None or area > best[0]:
+                best = (area, str(candidate))
+        if best is None:
+            self._record(
+                f"{ENV_NATIVE_ACTIVATE_CHILD} is set but no viewable child covers the "
+                f"canvas; activating the top level {window} instead"
+            )
+            return window
+        self._record(
+            f"{ENV_NATIVE_ACTIVATE_CHILD} is set: activating content child "
+            f"{best[1]} instead of the top level {window}"
+        )
+        return best[1]
+
     def _focus_window(self, window: str) -> None:
         """Focus ``window``, activating it when a window manager can do that.
 
@@ -1171,12 +1239,18 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         driver records which path it took.
         """
         if self._window_manager():
+            target = self._activation_target(window)
             activated = self._run(
-                ["xdotool", "windowactivate", "--sync", str(window)],
+                ["xdotool", "windowactivate", "--sync", target],
                 check=False,
                 action="xdotool windowactivate",
             )
             if activated.returncode == 0:
+                self._record(
+                    f"activation target: window {target} "
+                    f"({'content child' if target != str(window) else 'top level'}); "
+                    f"active window now {self._active_window()}"
+                )
                 return
             self._record(
                 "note: xdotool windowactivate failed with a window manager "

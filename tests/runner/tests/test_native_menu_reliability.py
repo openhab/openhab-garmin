@@ -905,6 +905,88 @@ def test_every_viewable_child_is_described_and_kept_as_chrome(
     assert "cleared" not in log, "nothing is closed by the description"
 
 
+def test_the_no_wm_switch_bypasses_activation(tmp_path: Path, monkeypatch) -> None:
+    """`E2E_NATIVE_NO_WM=1` is the measurement lever for the activation question.
+
+    Measured at `bbe48c6`: both input paths produce no view change at all, with correct
+    coordinates and the window focused, so the remaining variable is activation. Two
+    runs of the same head, with and without this switch, answer it.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    sent: List[str] = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if command[0] == "wmctrl":
+            return _Completed(0, WMCTRL_OPENBOX)
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+    monkeypatch.setenv("E2E_NATIVE_NO_WM", "1")
+
+    assert driver._window_manager() == ""
+    driver._focus_window("2097164")
+
+    assert any("windowfocus" in command for command in sent)
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "behaving as if there were no window manager" in log
+    assert "activation target:" not in log, (
+        "the driver's own activation path must be skipped; the inherited fallback "
+        "still tries windowactivate once, which is why the log line is the assertion"
+    )
+
+
+def test_the_activation_child_switch_targets_the_content_window(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `825c33b`: the content child is the window that receives input.
+
+    `4194566` is `448x609 at +378+241` around the `446x607` top level, so activating it
+    is the experiment the switch exists for.
+    """
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
+    driver._children_ids = lambda: [1, 4194566]
+    driver._window = "1"
+    driver._permanent_windows = [4194566]
+    driver._log_path = tmp_path / "driver.log"
+    stats = (
+        "xwininfo: Window id: 0x400106\n"
+        "  Absolute upper-left X:  378\n"
+        "  Absolute upper-left Y:  241\n"
+        "  Width: 448\n"
+        "  Height: 609\n"
+        "  Map State: IsViewable\n"
+    )
+    sent: List[str] = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if command[0] == "wmctrl":
+            return _Completed(0, WMCTRL_OPENBOX)
+        if command[0] == "xwininfo":
+            return _Completed(0, stats)
+        if command[0] == "xprop":
+            return _Completed(0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x400106\n")
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setenv("E2E_NATIVE_ACTIVATE_CHILD", "1")
+
+    driver._focus_window("2097164")
+
+    activate = [command for command in sent if "windowactivate" in command]
+    assert activate and activate[0].endswith("4194566"), (
+        "the content child is activated, not the top level"
+    )
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "activating content child 4194566 instead of the top level 2097164" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)

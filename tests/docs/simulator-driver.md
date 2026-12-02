@@ -1441,6 +1441,29 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
+### Which window receives input: two switches instead of a theory
+
+Measured at `bbe48c6`: nine launch retries, keyboard and mouse, correct coordinates in
+both frames (`window (21,336) -> screen (401,579)`, pointer reports `(401,579)`), the
+top level focused - and the view never left the glance, once. That is not a coordinate
+problem; it reads as the device not accepting input at all. Reverting the pointer and
+strip changes did not bring the launch back, so the remaining variable is **activation**,
+and two switches make it measurable rather than guessable:
+
+| Variable | Effect |
+| --- | --- |
+| `E2E_NATIVE_NO_WM=1` | behave as if there were no window manager: no `windowactivate`, `windowfocus` only, logged as such |
+| `E2E_NATIVE_ACTIVATE_CHILD=1` | `windowactivate` the simulator's **content child** instead of its top level |
+
+The second exists because the window model is now known: the content child is
+`448x609 at +378+241` around the `446x607` top level (`825c33b`), and it is the window
+the pointer resolves to, so it is the plausible activation target. Each activation is
+logged as `activation target: window 4194566 (content child); active window now 0x…`,
+so one run says which window the WM made active.
+
+The same head is therefore measurable three ways without another code change: default,
+`E2E_NATIVE_NO_WM=1`, and `E2E_NATIVE_ACTIVATE_CHILD=1`.
+
 ### The simulator's own children: content, panel and a 1x1 helper
 
 Measured at `825c33b`, with the geometry/class/name descriptions the driver now logs:
