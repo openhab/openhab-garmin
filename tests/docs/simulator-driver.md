@@ -1413,6 +1413,38 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
+### A NameError in a failure message is a launch-path bug
+
+Measured at `42ff821`: every native scenario died at launch with
+
+```text
+launch retry 2: variant=declared hit areas (hold); elapsed=75.6s
+unexpected NameError: name 'ENV_KEY_PREFIX' is not defined
+```
+
+The new frame code built its refusal message with a name it had not imported, and
+the **declared hit areas** variant of the launch sequence is the first path that
+reaches it - so mouse presses failed in every scenario, including
+`smoke/launch-and-poll`, while the keyboard variants passed. 1036 passing unit
+tests did not see it because no test drove `press(..., mechanism="mouse")` through
+the frame helpers: a `NameError` inside a message only fires when that message is
+built.
+
+Both halves are now covered: `press(ENTER, mechanism="mouse")` is exercised with
+`xdotool` mocked (the happy path issues the click) and the outside-the-window
+branch is asserted to build its message. The engine also reports the origin of an
+unexpected exception:
+
+```text
+unexpected NameError: name 'ENV_KEY_PREFIX' is not defined
+  at /work/tests/runner/e2e/sim/native.py:1557 in _validate_press_point
+  f"or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
+```
+
+The engine's exception path is the only place a harness bug's origin survives when
+the launch loop turns it into `errored` with no verdict, so the frame is carried
+there deliberately.
+
 ### A menu action only starts from a verified clean menu state
 
 Measured at `2e1e52e`: `connection-ble-offline` began with **three** popups left

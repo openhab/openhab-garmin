@@ -455,6 +455,112 @@ def test_a_popup_that_survives_entry_cleanup_names_itself(
     assert "takes the keyboard grab" in message
 
 
+def _mouse_press_driver(tmp_path: Path, monkeypatch, *, canvas: tuple, press_at):
+    """A native driver wired for a real `press(..., mechanism="mouse")` call.
+
+    The launch path presses with the mouse, so this is the route a `NameError`
+    inside the frame helpers reaches production through - and the route no test
+    took before `42ff821` died at launch with exactly that.
+    """
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    declared = SimulatorKey(
+        button=Button.ENTER,
+        location=ScreenRect(x=356, y=145, width=44, height=69),
+        source="onSelect",
+    )
+
+    class _Device:
+        id = "fenix7"
+        product = "fenix7"
+        supports_buttons = True
+        supports_touch = False
+        screen_width = 260
+        screen_height = 260
+
+    class _Definition:
+        display = None
+
+        def key_for(self, button):  # noqa: ANN001
+            return declared if button is Button.ENTER else None
+
+    driver._require_started = lambda: _Device()
+    driver._require_window = lambda: "2097164"
+    driver._definition = _Definition()
+    driver._geometry = lambda window: {
+        "x": 380,
+        "y": 243,
+        "width": 446,
+        "height": 607,
+    }
+    driver._detected_screen_rect = ScreenRect(
+        x=canvas[0], y=canvas[1], width=260, height=260
+    )
+    driver._canvas_offset = (77, 135)
+    driver._mapper = lambda: type(
+        "Mapper",
+        (),
+        {
+            "point": lambda self, location: press_at,
+            "source": "test",
+            "display": None,
+        },
+    )()
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+
+    commands = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        commands.append(" ".join(command))
+        return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_move_verified", lambda *a, **k: None)
+    monkeypatch.setenv("E2E_NATIVE_SETTINGS_POINT", "")
+    return driver, commands
+
+
+def test_a_mouse_press_reaches_the_frame_helpers(tmp_path: Path, monkeypatch) -> None:
+    """The regression: `press(ENTER, mechanism="mouse")` died with a NameError."""
+    driver, commands = _mouse_press_driver(
+        tmp_path, monkeypatch, canvas=(457, 378), press_at=(500, 420)
+    )
+
+    driver.press(__import__("e2e.sim.wine", fromlist=["Button"]).Button.ENTER, mechanism="mouse")
+
+    assert any("xdotool click" in command for command in commands) or any(
+        "click" in command for command in commands
+    ), commands
+    assert driver._last_press is not None
+    assert driver._last_press.mechanism == "mouse"
+
+
+def test_a_mouse_press_outside_the_window_names_the_keysym_override(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The branch that used an undefined name: the message must build.
+
+    A `NameError` inside a failure message only fires when that message is built,
+    which is why 1032 passing tests did not see it. This drives the branch.
+    """
+    driver, _ = _mouse_press_driver(
+        tmp_path, monkeypatch, canvas=(457, 378), press_at=(900, 900)
+    )
+
+    with pytest.raises(DriverError) as error:
+        driver.press(
+            __import__("e2e.sim.wine", fromlist=["Button"]).Button.ENTER,
+            mechanism="mouse",
+        )
+
+    message = str(error.value)
+    assert "outside the window at +380+243 446x607" in message
+    assert "E2E_WINE_KEY_ENTER" in message or "with a keysym" in message
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)

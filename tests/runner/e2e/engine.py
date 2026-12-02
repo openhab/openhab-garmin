@@ -22,6 +22,7 @@ assertions are about.
 from __future__ import annotations
 
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -203,7 +204,7 @@ class ScenarioRunner:
             result.failures.append(f"{type(error).__name__}: {error}")
         except Exception as error:  # noqa: BLE001 - always produce a report
             result.status = ERRORED
-            result.failures.append(f"unexpected {type(error).__name__}: {error}")
+            result.failures.append(describe_unexpected(error))
         finally:
             if driver is not None:
                 try:
@@ -1203,6 +1204,28 @@ class ScenarioRunner:
             if value:
                 parts.append(f"{key}={value}")
         return " ".join(parts) or "<any request>"
+
+
+def describe_unexpected(error: BaseException) -> str:
+    """A report for an exception the engine did not expect, with its origin.
+
+    A bare ``unexpected NameError`` says nothing about where, and the launch loop
+    turns an exception into ``errored`` with no verdict, so this line is often the
+    only place the origin of a harness bug survives. It cost two log reads to
+    localise an undefined name in the press path; the frame removes that.
+    """
+    frame = (
+        traceback.extract_tb(error.__traceback__)[-1]
+        if error.__traceback__
+        else None
+    )
+    if frame is None:
+        return f"unexpected {type(error).__name__}: {error}"
+    return (
+        f"unexpected {type(error).__name__}: {error}\n"
+        f"  at {frame.filename}:{frame.lineno} in {frame.name}\n"
+        f"  {frame.line or '<source unavailable>'}"
+    )
 
 
 def run_scenario(

@@ -77,6 +77,7 @@ from .menus import (
 from .wine import (
     DEFAULT_KEY_DELAY_MS,
     DEFAULT_READY_TIMEOUT,
+    ENV_KEY_PREFIX,
     KEY_HOLD_S,
     MODE_INI_VALUES,
     ScreenRect,
