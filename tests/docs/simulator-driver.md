@@ -1447,9 +1447,10 @@ screen coordinates coincide. On native the window is at `+380+243`, so:
   onto the canvas: right idea for a tap, wrong space for a button;
 - validation bounds the press to the **window**, not the canvas. Requiring the
   canvas was the defect that failed this press;
-- the space is logged once: `hit-area space: window pixels; screen = window origin
-  + declared location. ENTER via onSelect at 356,145 44x69 -> screen (736,388) …
-  a bezel button legitimately sits outside the canvas.`
+- the space is logged once, so the mapping is auditable: `hit-area space: window
+  pixels`, then the arithmetic `screen = window origin + declared location`, the
+  translated point, and a note that a bezel button legitimately sits outside the
+  canvas.
 
 `tap(x, y)` is different and unchanged: its coordinates are device screen
 coordinates, so it maps through the measured canvas.
