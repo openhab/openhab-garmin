@@ -3179,12 +3179,22 @@ class WineSimulatorDriver(SimulatorDriver):
         move retried once before failing.
         """
         for attempt in (1, 2):
+            # Fresh geometry, and the same frame preparation the press point used:
+            # a stale or unset origin here is what put the pointer on the root window
+            # at `a094cc9` while the parking move at (2,2) worked.
+            geometry = self._geometry(window)
+            self._prepare_press_frame(window, geometry)
             abs_x, abs_y = self._absolute(window, x, y)
             move = xdotool_mousemove_command(abs_x, abs_y)
             self._run(
                 move,
                 check=True,
                 action=f"{action} (move pointer)",
+            )
+            self._record(
+                f"pointer target: window ({x},{y}) -> screen ({abs_x},{abs_y}) with "
+                f"the window at +{geometry.get('x', 0)}+{geometry.get('y', 0)} "
+                f"{geometry.get('width', 0)}x{geometry.get('height', 0)}"
             )
             self._record(f"command: {shlex.join(move)}")
             location = self._mouse_location()
@@ -3194,6 +3204,10 @@ class WineSimulatorDriver(SimulatorDriver):
                     "pointer could not be verified before this click"
                 )
                 return
+            self._record(
+                f"pointer reports window {location['window']} at "
+                f"({location['x']},{location['y']})"
+            )
             if (
                 abs(location["x"] - abs_x) <= 1
                 and abs(location["y"] - abs_y) <= 1
@@ -3205,7 +3219,11 @@ class WineSimulatorDriver(SimulatorDriver):
             if attempt == 2:
                 raise DriverError(
                     f"the pointer did not reach ({abs_x},{abs_y}) for "
-                    f"{action}: xdotool reports ({location['x']},{location['y']}).\n"
+                    f"{action}: xdotool reports ({location['x']},{location['y']}) in "
+                    f"window {location['window']}.\n"
+                    f"pointer target: window ({x},{y}) -> screen ({abs_x},{abs_y}) "
+                    f"with the window at +{geometry.get('x', 0)}+"
+                    f"{geometry.get('y', 0)}\n"
                     "The simulator window may have moved between reading its "
                     "geometry and moving the pointer; re-run, or check that no "
                     "other client is grabbing the pointer."

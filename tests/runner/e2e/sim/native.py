@@ -162,6 +162,16 @@ ENV_NATIVE_SETTINGS_POINT = "E2E_NATIVE_SETTINGS_POINT"
 #: the build. The labels are the only ink in that strip.
 ENV_NATIVE_MENU_BAR_HEIGHT = "E2E_NATIVE_MENU_BAR_HEIGHT"
 
+#: The strip comparison that says "a menu opened over the bar": sample every Nth
+#: pixel of the strip and require this fraction of the samples to have changed
+#: between the capture before the key and the one after. Absolute tests are wrong in
+#: both directions - a clean bar is one continuous run, and a covered one is too
+#: (measured at `a094cc9`: "1 run covering 446/446" for a *closed* bar, which made an
+#: absolute test report the menu open before any key was sent) - so only a change
+#: relative to the clean strip can mean anything.
+MENU_STRIP_SAMPLE_STEP = 4
+MENU_STRIP_CHANGE_THRESHOLD = 0.05
+
 
 #: How long the lock sweep waits after TERM and after KILL before removing the
 #: lock anyway. A stale lock makes the simulator exit with code 255, so the file
@@ -338,6 +348,27 @@ def parse_point(text: str) -> Optional[Tuple[int, int]]:
     if len(parts) != 2 or not all(part.lstrip("-").isdigit() for part in parts):
         return None
     return (int(parts[0]), int(parts[1]))
+
+
+def strip_changed(
+    before: Sequence[Tuple[int, int, int]],
+    after: Sequence[Tuple[int, int, int]],
+    *,
+    threshold: float = MENU_STRIP_CHANGE_THRESHOLD,
+) -> bool:
+    """True when two sampled menu-bar strips differ materially.
+
+    A relative test, deliberately: the measured clean bar is one continuous run of
+    ink (`1 run covering 446/446`), so *any* absolute property of the strip - run
+    count, coverage, ink fraction - reads the same for a closed bar and for a popup
+    over it. What distinguishes them is that the pixels **change** when a menu opens.
+    Sampling every few pixels keeps the comparison cheap and the threshold tolerant
+    of a cursor or an antialiasing edge.
+    """
+    if not before or len(before) != len(after):
+        return False
+    changed = sum(1 for a, b in zip(before, after) if a != b)
+    return changed / len(before) >= threshold
 
 
 def parse_missing_libraries(ldd_output: str) -> Tuple[str, ...]:
@@ -1217,6 +1248,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         environment variable.
         """
         last_state = "no attempt was made"
+        # The clean strip, captured once for the whole action: "a menu is over the
+        # bar" means the strip *changed* from this, never that it has some absolute
+        # shape.
+        strip_before: Sequence[Tuple[int, int, int]] = ()
+        try:
+            strip_before = self._menu_bar_signature(window)
+        except DriverError as error:
+            self._record(f"note: could not capture the clean menu bar ({error})")
         for attempt in range(1, MENU_OPEN_ATTEMPTS + 1):
             # Before sending another key: is the menu already open? A tap that
             # opened it may have become viewable only after that attempt's own
@@ -1259,12 +1298,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 # One last look before deciding: the poll may have ended a
                 # rasterisation step short of the window being mapped.
                 opened = self._viewable_menu_windows(baseline)
-            if not opened and self._menu_bar_covered(window):
-                # No new viewable id, but the bar is covered: measured at
-                # `5ddfe24`, the menu was drawn into an already-mapped window.
-                opened = self._all_viewable_popups() or [-1]
+            if not opened and strip_before and self._menu_bar_changed(strip_before, window):
+                # No new viewable id, but the bar changed since the clean capture:
+                # measured at `a094cc9`, the GTK popup can be drawn into an
+                # already-mapped window, where the only evidence is the strip.
+                opened = self._all_viewable_popups()
                 self._record(
-                    "the menu bar is covered although no new window id appeared; "
+                    "the menu bar changed although no new window id appeared; "
                     "treating the menu as open"
                 )
             if opened:
@@ -1323,13 +1363,44 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             action=f"click the Settings label at {x},{y}",
         )
 
-    def _menu_bar_runs(self, window: str) -> Tuple[List[Tuple[int, int]], int, int]:
-        """The menu bar's ink runs, the strip width and its height.
+    def _menu_bar_signature(
+        self, window: str
+    ) -> Tuple[Tuple[int, int, int], ...]:
+        """Sampled strip pixels, for comparing the bar before and after a key."""
+        pixels, width, height = self._menu_bar_pixels(window)
+        if width <= 0 or height <= 0:
+            return ()
+        return tuple(
+            pixels[y * width + x]
+            for y in range(0, height, MENU_STRIP_SAMPLE_STEP)
+            for x in range(0, width, MENU_STRIP_SAMPLE_STEP)
+        )
 
-        The strip is the window's top ``MENU_BAR_HEIGHT`` rows; its labels are the
-        only ink there, so the runs are the labels - unless a popup covers the bar,
-        in which case the strip is inked edge to edge.
+    def _menu_bar_changed(
+        self,
+        before: Sequence[Tuple[int, int, int]],
+        window: str,
+    ) -> bool:
+        """True when the strip changed materially since ``before`` was captured.
+
+        Measured at `a094cc9`: a clean bar is *one continuous run* of ink, so the
+        absolute "one long run means covered" test reported the menu open before any
+        key was sent and the arrows went into the app. Only a change relative to the
+        clean strip distinguishes a menu from a menu bar.
         """
+        after = self._menu_bar_signature(window)
+        changed = strip_changed(before, after)
+        self._record(
+            f"menu bar strip: {'changed' if changed else 'unchanged'} since the "
+            f"clean capture ({len(before)} sample(s)) -> "
+            f"{'a menu is over the bar' if changed else 'no menu over the bar'}"
+        )
+        return changed
+
+    def _menu_bar_pixels(
+        self, window: str
+    ) -> Tuple[Tuple[Tuple[int, int, int], ...], int, int]:
+        """The strip's pixels, its width and its height."""
         height = MENU_BAR_HEIGHT
         override = os.environ.get(ENV_NATIVE_MENU_BAR_HEIGHT, "").strip()
         if override:
@@ -1380,32 +1451,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             check=False,
             action="pixel dump of the menu bar",
         )
-        pixels = parse_pixel_dump(dump.stdout or "")
-        return ink_runs(pixels, rect.width, height), rect.width, height
+        return parse_pixel_dump(dump.stdout or ""), rect.width, height
 
-    def _menu_bar_covered(self, window: str) -> bool:
-        """True when the menu bar is covered, i.e. a popup is open over it.
-
-        Measured at `5ddfe24`: after the accelerator had evidently opened the menu
-        (the app reported the new mode) the strip read `1 label run [0-446]` - inked
-        edge to edge - while no new window id appeared. The GTK popup is drawn into
-        an already-mapped window there, so a viewable-id difference cannot be the
-        only evidence that the menu is open. A strip that is one wide run instead of
-        the measured six labels *is* that evidence, and it costs one capture.
-        """
-        try:
-            runs, width, height = self._menu_bar_runs(window)
-        except DriverError as error:
-            self._record(f"note: could not read the menu bar ({error})")
-            return False
-        inked = sum(end - start for start, end in runs)
-        covered = bool(runs) and len(runs) <= 2 and width > 0 and inked >= 0.9 * width
-        self._record(
-            f"menu bar strip: {len(runs)} run(s) covering {inked}/{width} "
-            f"column(s) over {height} row(s) -> "
-            f"{'covered (a popup is over the bar)' if covered else 'labels visible'}"
-        )
-        return covered
+    def _menu_bar_runs(self, window: str) -> Tuple[List[Tuple[int, int]], int, int]:
+        """The menu bar's ink runs, the strip width and its height."""
+        pixels, width, height = self._menu_bar_pixels(window)
+        return ink_runs(pixels, width, height), width, height
 
     def _menu_bar_point(self, window: str) -> Tuple[int, int]:
         """The ``Settings`` label centre in window coordinates.
@@ -1566,27 +1617,27 @@ class NativeSimulatorDriver(WineSimulatorDriver):
 
     # -- input after the simulator's own menu ------------------------------
     def _press_point(self, key) -> Tuple[int, int]:  # noqa: ANN001
-        """A declared hit area is in **window** pixels: add the window origin.
+        """A declared hit area is in **window** pixels; return it unchanged.
 
         Measured at `e03b878`: `onSelect` for `fenix7` is declared at `x=356` beside
         a 260x260 canvas at `+77+146`, so it cannot be a screen point - it is a bezel
         button, and the definitions put every button in the window's own space
         (`nextPage` at `x=21`, `onBack` at `x=356`). Wine sits at the origin, which
-        is why this never mattered there; under a WM the window origin must be
-        added, and **nothing else**.
+        is why this never mattered there.
 
-        The measured canvas is deliberately not involved: scaling or offsetting the
-        key space onto the canvas would move a bezel button into the watch face and
-        produced `(757,513)` for a press that belongs at `(736,388)`.
+        The window origin is added exactly once, by the pointer path
+        (``_move_verified`` -> ``_absolute``) with geometry read fresh, so returning
+        screen coordinates here would add it twice: measured at `a094cc9` as a
+        pointer that landed on the root window while the *parking* move at `(2,2)`
+        worked.
         """
-        origin = self._press_origin or (0, 0)
-        point = (origin[0] + key.location.x, origin[1] + key.location.y)
+        point = (key.location.x, key.location.y)
         self._record_hit_area_space(point, key)
         return point
 
     def _press_point_source(self) -> str:
         """How the press point was derived, for the log."""
-        return "window pixels + window origin"
+        return "window pixels (declared), window origin added by the pointer move"
 
     def _record_hit_area_space(self, point: Tuple[int, int], key) -> None:  # noqa: ANN001
         if self._hit_area_space_logged:
@@ -1594,10 +1645,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         self._hit_area_space_logged = True
         display = getattr(self._definition, "display", None)
         rect = self._detected_screen_rect
+        origin = self._press_origin or (0, 0)
         self._record(
-            "hit-area space: window pixels; screen = window origin "
-            f"{self._press_origin or (0, 0)} + declared location. {key.describe()} "
-            f"-> screen {point}. Canvas "
+            "hit-area space: window pixels; the window origin "
+            f"{origin} is added by the pointer move. {key.describe()} -> window "
+            f"{point}, screen {origin[0] + point[0]},{origin[1] + point[1]}. Canvas "
             + (
                 f"{rect.width}x{rect.height} at +{rect.x}+{rect.y}"
                 if rect is not None
@@ -1691,25 +1743,24 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _validate_press_point(
         self, window: str, geometry: dict, x: int, y: int, key  # noqa: ANN001
     ) -> None:
-        """Check a declared hit area in screen coordinates, and say what the frames are.
+        """Check a declared hit area in **window** coordinates.
 
-        One frame: ``_press_point`` produces screen coordinates (window origin plus
-        the declared location), the pointer is moved absolutely, and the window is
-        compared as its **screen rectangle**. The window-relative point is derived
-        only for the log line.
+        One frame end to end: the declaration is in window pixels, validation bounds
+        it to the window, and the pointer path adds the window origin once with fresh
+        geometry. The canvas is **not** a requirement - `simulator.json` puts physical
+        buttons in window pixels (`fenix7`: `onSelect` at `x=356`, `nextPage` at
+        `x=21`, `onBack` at `x=356`, beside a 260x260 screen), so a bezel button
+        legitimately sits outside the watch face.
 
-        The canvas is **not** a requirement: `simulator.json` puts physical buttons
-        in window pixels - `fenix7` declares `onSelect` at `x=356`, `nextPage` at
-        `x=21`, `onBack` at `x=356`, beside a 260x260 screen - so a bezel button
-        legitimately sits outside the watch face. Requiring the canvas rejected a
-        valid press at `e03b878`; the window is the correct bound.
+        Returning screen coordinates here and letting the pointer path add the origin
+        again is what produced a root-window pointer at `a094cc9`.
         """
         origin = (geometry.get("x", 0), geometry.get("y", 0))
         width, height = geometry.get("width", 0), geometry.get("height", 0)
         device = key.location
         frames = (
             f"press point: declared ({device.x},{device.y}) in window pixels -> "
-            f"window ({x - origin[0]},{y - origin[1]}) -> screen ({x},{y}); window "
+            f"window ({x},{y}) -> screen ({origin[0] + x},{origin[1] + y}); window "
             f"{width}x{height} at +{origin[0]}+{origin[1]}"
         )
         rect = self._detected_screen_rect
@@ -1718,13 +1769,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 f", canvas {rect.width}x{rect.height} at +{rect.x}+{rect.y} "
                 f"(+{rect.x - origin[0]}+{rect.y - origin[1]} in the window)"
             )
-        inside_window = (
-            origin[0] <= x < origin[0] + width and origin[1] <= y < origin[1] + height
-        )
-        if not inside_window:
+        if not (0 <= x < width and 0 <= y < height):
             raise DriverError(
-                f"the declared {key.describe()} maps to screen ({x},{y}), outside "
-                f"the window at +{origin[0]}+{origin[1]} {width}x{height}.\n"
+                f"the declared {key.describe()} maps to window ({x},{y}), outside "
+                f"the {width}x{height} window.\n"
                 f"{frames}\n"
                 + self._screen_rect_hint()
                 + "Declared hit areas are in window pixels, so this means the "

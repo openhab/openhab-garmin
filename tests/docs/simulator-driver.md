@@ -1413,7 +1413,7 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
-### The action baseline is frozen, and a covered bar counts as open
+### The action baseline is frozen, and the strip test is relative
 
 Measured at `5ddfe24`: the clean step said `0 viewable` while the baseline handed to
 the retry loop held three windows, so attempt 1 read `3 viewable before, 0 newly
@@ -1428,14 +1428,47 @@ Two rules follow, and both are now the code:
   viewable outside it is the menu, so a popup arriving after the cleanup is success
   rather than invisibility, and a leftover popup is closed at entry rather than
   absorbed.
-- a **covered menu bar** is evidence too. The GTK popup can be drawn into an
-  already-mapped window, in which case no new viewable id appears at all; the strip
-  read (`1 run covering 446/446 columns`) is what changed. `_menu_bar_covered()`
-  turns that into a positive signal, so the open check no longer depends on X window
-  bookkeeping alone.
+- a **strip that changes** is evidence too. The GTK popup can be drawn into an
+  already-mapped window, in which case no new viewable id appears at all and the
+  strip is the only thing that changes. The comparison is **relative**: the strip is
+  sampled once for the action (every 4th pixel, ~791 samples) and a menu counts as
+  open only when at least 5% of the samples differ. An absolute test cannot work in
+  both directions - measured at `a094cc9`, a _closed_ bar reads
+  `1 run covering 446/446`, so "one long run" called the menu open before any key was
+  sent and the arrows went into the app, while `ble-wifi` passed once and failed once
+  with identical code. Only a change distinguishes a menu from a menu bar.
 
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
+
+### One frame for the pointer, not just for the press
+
+Measured at `a094cc9`, twice with the same message:
+
+```text
+pointer parked at (2, 2) in window 2097164      <- parking works, window-relative
+FAILED step 11 (press): the pointer never reached the simulator window:
+  `xdotool getmouselocation` reports window 1293, which is the root window
+```
+
+Parking worked, so the window was mapped and on the display. The press move was the
+problem: the press point was being returned in **screen** coordinates while
+`_move_verified`/`_absolute` added the window origin again, so the pointer landed
+off the window. One frame now, end to end:
+
+- a declared hit area is a **window** point (`_press_point` returns it unchanged);
+- validation bounds it to the window (`0 <= x < width`); the canvas is not a
+  requirement, because a bezel button sits outside the screen by design;
+- `_move_verified` re-reads the geometry, calls `_prepare_press_frame` with it and
+  converts to the absolute point **once**, printing both sides:
+
+```text
+pointer target: window (356,145) -> screen (736,388) with the window at +380+243 446x607
+pointer reports window 2097164 at (736,388)
+```
+
+A disagreement is visible in two adjacent lines, and the failure message repeats the
+target and the reported location.
 
 ### Readiness requires a connection mode
 

@@ -537,8 +537,8 @@ def test_a_mouse_press_reaches_the_frame_helpers(tmp_path: Path, monkeypatch) ->
     assert any("click" in command for command in commands), commands
     assert driver._last_press is not None
     assert driver._last_press.mechanism == "mouse"
-    assert "(736,388)" in driver._last_press.detail, (
-        "a bezel button is window pixels plus the window origin"
+    assert "(356,145)" in driver._last_press.detail, (
+        "a declared hit area is a window point; the pointer move adds the origin"
     )
 
 
@@ -562,7 +562,9 @@ def test_a_mouse_press_outside_the_window_names_the_keysym_override(
         )
 
     message = str(error.value)
-    assert "outside the window at +380+243 446x607" in message
+    assert "maps to window (500,500), outside the 446x607 window" in message
+    assert "press point: declared (500,500) in window pixels" in message
+    assert "screen (880,743)" in message
     assert "E2E_WINE_KEY_ENTER" in message or "with a keysym" in message
 
 
@@ -766,7 +768,6 @@ def test_a_popup_arriving_before_the_first_key_counts_as_opened(
     monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
     monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
     monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
-    monkeypatch.setattr(driver, "_menu_bar_covered", lambda window: False)
     monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.0)
     monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
 
@@ -787,34 +788,51 @@ def test_a_popup_arriving_before_the_first_key_counts_as_opened(
     assert "the menu did not open" not in log
 
 
-def test_a_menu_drawn_into_an_existing_window_is_seen_by_the_covered_bar(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """Measured at `5ddfe24`: no new window id, but `[0-446]` on the strip.
+def _strip_of(count: int, colour: tuple = (238, 236, 233)):
+    """A realistic signature: a 446x26 strip sampled every 4 px."""
+    return tuple(colour for _ in range(count))
 
-    The GTK popup was drawn into an already-mapped window, so the id difference saw
-    nothing while the label read found the bar covered. The strip is that evidence.
+
+def test_a_closed_menu_bar_is_never_covered(tmp_path: Path, monkeypatch) -> None:
+    """Measured at `a094cc9`: a *closed* bar read `1 run covering 446/446`.
+
+    The absolute test therefore called the menu open before any key was sent. The
+    relative test compares the strip with the clean capture: identical pixels mean no
+    menu, however the bar happens to look.
     """
     driver = create_driver("native", layout=_layout(tmp_path))
-    driver._children_ids = lambda: [1, 4194318, 4194412]
-    driver._window = "1"
-    driver._log_path = tmp_path / "driver.log"
-    monkeypatch.setattr(driver, "_run", lambda command, **kwargs: _Completed(0, ""))
-    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
-    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
-    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
-    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
-    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
-    monkeypatch.setattr(driver, "_menu_bar_covered", lambda window: True)
-    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.0)
-    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    clean = _strip_of(791)
+    monkeypatch.setattr(driver, "_menu_bar_signature", lambda window: clean)
 
-    variant, attempt = driver._open_menu("2097164", [], "alt+s")
+    before = driver._menu_bar_signature("1")
+    assert driver._menu_bar_changed(before, "1") is False, (
+        "an unchanged clean bar must not be called covered"
+    )
 
-    assert variant == "tap"
-    assert attempt == 1
-    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "the menu bar is covered although no new window id appeared" in log
+
+def test_a_strip_that_changes_means_a_menu_is_over_the_bar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The other half: a real change is the evidence, and it is relative."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    clean = _strip_of(791)
+    covered = _strip_of(791, (40, 40, 40))
+    monkeypatch.setattr(driver, "_menu_bar_signature", lambda window: covered)
+
+    assert driver._menu_bar_changed(clean, "1") is True
+
+
+def test_a_small_difference_is_not_a_menu() -> None:
+    """A cursor or an antialiasing edge must not read as a menu."""
+    from e2e.sim.native import strip_changed
+
+    clean = _strip_of(791)
+    almost = tuple((0, 0, 0) if index < 2 else pixel for index, pixel in enumerate(clean))
+
+    assert strip_changed(clean, almost) is False
+    assert strip_changed(clean, clean) is False
+    assert strip_changed(clean, ()) is False
+    assert strip_changed(clean, _strip_of(791, (0, 0, 0))) is True
 
 
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
@@ -862,11 +880,13 @@ def test_a_bezel_button_is_mapped_as_window_pixels(tmp_path: Path) -> None:
     )
 
     driver._prepare_press_frame("2097164", geometry)
-    assert driver._press_point(key) == (736, 388)
+    assert driver._press_point(key) == (356, 145), (
+        "the declared window point is returned unchanged; the pointer move adds the origin"
+    )
 
     # Inside the window, outside the canvas: accepted, because a bezel button is
     # not a screen point.
-    driver._validate_press_point("2097164", geometry, 736, 388, key)
+    driver._validate_press_point("2097164", geometry, 356, 145, key)
 
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
     assert "hit-area space: window pixels" in log
@@ -931,7 +951,9 @@ def test_a_point_inside_the_canvas_passes_the_frame_check(tmp_path: Path) -> Non
         source="onSelect",
     )
 
-    driver._validate_press_point("2097164", geometry, 500, 420, key)
+    # Window coordinates: the canvas sits at +77+146 inside the window, so
+    # (120,150) is on the screen.
+    driver._validate_press_point("2097164", geometry, 120, 150, key)
 
 
 def test_the_simulators_own_children_are_not_leaked_popups(
@@ -1011,16 +1033,13 @@ def test_a_launch_press_uses_the_declared_display_in_the_screen_frame(
     ) == (401, 579), "declared display.location plus the fresh window origin"
     assert driver._canvas_offset == (21, 336)
 
-    # The declared hit area now maps inside the canvas, in screen coordinates.
+    # The declared hit area is a window point, and the window is 446x607, so it
+    # is inside; the pointer move is what adds the origin (380,243).
     key = SimulatorKey(
         button=Button.DOWN, location=display, source="nextPage"
     )
-    driver._mapper = lambda: type(
-        "Mapper",
-        (),
-        {"point": lambda self, location: (423, 613), "source": "test"},
-    )()
-    driver._validate_press_point("2097164", geometry, 423, 613, key)
+    assert driver._press_point(key) == (21, 336)
+    driver._validate_press_point("2097164", geometry, 21, 336, key)
 
 
 def test_a_launch_press_outside_every_frame_still_fails(
@@ -1038,11 +1057,11 @@ def test_a_launch_press_outside_every_frame_still_fails(
     key = SimulatorKey(button=Button.DOWN, location=ScreenRect(21, 336, 44, 69), source="nextPage")
 
     with pytest.raises(DriverError) as error:
-        driver._validate_press_point("2097164", geometry, 43, 370, key)
+        driver._validate_press_point("2097164", geometry, 500, 700, key)
 
     message = str(error.value)
-    assert "outside the window at +380+243 446x607" in message
-    assert "window (43,370) -> screen (43,370)" not in message
+    assert "maps to window (500,700), outside the 446x607 window" in message
+    assert "screen (880,943)" in message
 
 
 def test_a_pinned_canvas_skips_every_capture(tmp_path: Path, monkeypatch) -> None:
