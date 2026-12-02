@@ -1353,6 +1353,7 @@ prints a new `E2E:CONNECTION;mode=<target>` after it.
 
 Measured at `4dad35c`, on a bare `Xvfb`: **neither accelerator opened
 anything**, in either transition scenario, in three attempts each.
+
 ```text
 the menu did not open, attempt 1 (tap):  4 child window(s), 0 new (none), viewable new: none; retrying
 the menu did not open, attempt 2 (hold): 4 child window(s), 0 new (none), viewable new: none; retrying
@@ -1365,7 +1366,7 @@ Wi-Fi leg opened seven viewable popups while `connection-ble-wifi` failed to ope
 its own), so this is not a build difference - it is nondeterminism. Two levers
 address it, and they are tried in this order, each measured:
 
-1. **A window manager.** Without one, no window is ever *active*, and a GTK
+1. **A window manager.** Without one, no window is ever _active_, and a GTK
    accelerator has nothing to route to. The image installs `openbox` and
    `wmctrl`; the entrypoint starts `openbox` on the display **before** staging,
    with `<decor>no</decor>` so a titlebar cannot move the client window (the
@@ -1375,7 +1376,7 @@ address it, and they are tried in this order, each measured:
    `xdotool windowactivate --sync` when a WM answers and `windowfocus` when none
    does, and records the WM name and `_NET_ACTIVE_WINDOW` in every menu failure.
    `matchbox` is not used: it is recorded as destroying the screen rectangle.
-2. **Click the `Settings` label.** A pointer clicks this window reliably (the
+1. **Click the `Settings` label.** A pointer clicks this window reliably (the
    offline-command press is a verified click), so the third variant reads the
    menu bar out of the window capture and clicks it: the top
    `MENU_BAR_HEIGHT` rows are split into **ink runs**
@@ -1765,7 +1766,8 @@ BLE", and the coverage entries say so:
 | --- | --- | --- |
 | BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
 | BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
-| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it || offline → BLE | **not proven** | same reason, same leg |
+| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it |
+| offline → BLE | **not proven** | same reason, same leg |
 | Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
 
 `communication.transitions` is therefore marked covered for the BLE → Wi-Fi and
