@@ -209,6 +209,33 @@ def test_the_runner_healthcheck_requires_the_readiness_marker() -> None:
     assert healthcheck["start_period"] == "300s"
 
 
+def test_entrypoint_starts_a_window_manager_before_staging_the_sdk() -> None:
+    """Measured at 4dad35c: with no window manager the accelerators opened nothing.
+
+    A WM must own the root before anything needs input, and decorations must be
+    off: a titlebar would move the client window, and the canvas detection and the
+    446x700 goldens are anchored to the window as it is. `matchbox` is excluded
+    because the driver docs record it destroying the screen rectangle.
+    """
+    text = _entrypoint()
+    wm = text.index("openbox --config-file")
+    assert wm < text.index("staging the Connect IQ SDK:")
+    assert "<decor>no</decor>" in text
+    assert "<maximized>no</maximized>" in text
+    assert 'wmctrl -m 2>/dev/null | grep -q \'^Name: openbox\'' in text
+    # A WM that never takes the root is a warning, not a dead runner: the driver
+    # records the missing WM and the guard fails the menu step instead.
+    assert "warning: openbox did not take the root window" in text
+
+
+def test_the_runner_image_installs_the_window_manager() -> None:
+    dockerfile = _dockerfile()
+    # Both are needed: openbox to own the root, wmctrl to prove it does.
+    packages = dockerfile[dockerfile.index("apt-get install") :]
+    assert "openbox" in packages
+    assert "wmctrl" in packages
+
+
 def test_entrypoint_clears_a_stale_x_socket_before_starting_xvfb() -> None:
     """`docker restart` keeps the container filesystem, so the previous Xvfb's
     socket and lock survive with no server behind them and block a new Xvfb.

@@ -69,6 +69,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from ..sdk import require_native_simulator
 from .base import CONNECTION_TRACE_MODES, DriverError
+from .menubar import MENU_BAR_HEIGHT, describe_runs, ink_runs, settings_point
 from .menus import (
     connection_menu_selections,
     menu_key_plan,
@@ -141,9 +142,22 @@ MENU_OPEN_ATTEMPTS = 3
 MENU_OPEN_TIMEOUT_S = 2.0
 
 #: How the mnemonic is sent, cycled per attempt: a single ``key`` tap, then Alt
-#: held around the letter. Both are ordinary GTK activation paths; the driver
-#: records which one worked so an unreliable one is visible in the log.
-MENU_OPEN_VARIANTS: Tuple[str, ...] = ("tap", "hold")
+#: held around the letter, then a **mouse click on the ``Settings`` label**. The
+#: first two are ordinary GTK activation paths and both failed on a bare Xvfb
+#: (measured at ``4dad35c``: three attempts, two variants, no popup in either
+#: transition scenario), which is why the click variant exists: a person opens
+#: this menu with the pointer, and clicks demonstrably reach this window.
+MENU_OPEN_VARIANTS: Tuple[str, ...] = ("tap", "hold", "click")
+
+#: Pin the menu-bar click point in window coordinates (``x,y``) instead of
+#: computing it from the capture. Emergency escape hatch for a build whose menu
+#: bar the run detector cannot read.
+ENV_NATIVE_SETTINGS_POINT = "E2E_NATIVE_SETTINGS_POINT"
+
+#: Height of the window's menu-bar strip, pinned when the default does not match
+#: the build. The labels are the only ink in that strip.
+ENV_NATIVE_MENU_BAR_HEIGHT = "E2E_NATIVE_MENU_BAR_HEIGHT"
+
 
 #: How long the lock sweep waits after TERM and after KILL before removing the
 #: lock anyway. A stale lock makes the simulator exit with code 255, so the file
@@ -278,6 +292,44 @@ NATIVE_PACKAGES = (
 )
 
 
+_WM_NAME = re.compile(r"^Name:\s*(.+?)\s*$", re.MULTILINE)
+_ACTIVE_WINDOW = re.compile(r"window id #\s*(0x[0-9a-fA-F]+)")
+
+
+def parse_wname(output: str) -> str:
+    """The window manager's name from ``wmctrl -m``, or ``""``.
+
+    ``wmctrl -m`` prints ``Name: openbox`` and ``Class: N/A``; an empty name means
+    ``No window manager could be found``, which is the state a bare ``Xvfb``
+    reports.
+    """
+    match = _WM_NAME.search(output or "")
+    return match.group(1) if match else ""
+
+
+def parse_active_window(output: str) -> str:
+    """The window id from ``xprop -root _NET_ACTIVE_WINDOW``, or ``"?"``.
+
+    The property reads ``_NET_ACTIVE_WINDOW(WINDOW): window id # 0x200003``;
+    ``0x0`` means no window is active, which is what a display without a window
+    manager reports.
+    """
+    match = _ACTIVE_WINDOW.search(output or "")
+    return match.group(1) if match else "?"
+
+
+def parse_point(text: str) -> Optional[Tuple[int, int]]:
+    """``x,y`` as a point, or ``None``.
+
+    A menu-bar point is two numbers, not the four of a screen rectangle, so it
+    cannot go through :func:`e2e.sim.wine.parse_screen_rect`.
+    """
+    parts = [part.strip() for part in (text or "").split(",")]
+    if len(parts) != 2 or not all(part.lstrip("-").isdigit() for part in parts):
+        return None
+    return (int(parts[0]), int(parts[1]))
+
+
 def parse_missing_libraries(ldd_output: str) -> Tuple[str, ...]:
     """Library names ``ldd`` reported as ``not found``, in order, deduplicated.
 
@@ -354,6 +406,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: ``display.location`` is art space and lands on window background on
         #: this build, so clicks must not use it.
         self._detected_screen_rect: Optional[ScreenRect] = None
+        #: The window manager, asked once per session: it decides whether the
+        #: driver can activate a window or only focus it.
+        self._wm_checked = False
+        self._wm_name = ""
 
     # -- capability probe --------------------------------------------------
     @classmethod
@@ -913,6 +969,68 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         except OSError as error:
             self._record(f"warning: could not remove {self.lock_path}: {error}")
 
+    # -- the window manager --------------------------------------------------
+    def _window_manager(self) -> str:
+        """The window manager that owns this display, or ``""``.
+
+        Measured at ``4dad35c``: with no window manager no window is ever
+        *active*, and ``alt+s`` opened nothing in either transition scenario. A
+        WM makes one window active and gives GTK something to route the
+        accelerator to, so the driver asks before it decides how to focus and
+        logs the answer either way - the accelerator's reliability is a property
+        of this environment, not a preference.
+        """
+        if self._wm_checked:
+            return self._wm_name
+        self._wm_checked = True
+        completed = self._run(
+            ["wmctrl", "-m"], check=False, action="read the window manager"
+        )
+        name = parse_wname(completed.stdout or "")
+        if completed.returncode == 127:
+            self._record(
+                "note: wmctrl is not installed, so the driver cannot name the "
+                "window manager; it uses windowfocus, which works without one"
+            )
+        self._wm_name = name
+        self._record(
+            f"window manager on {self.display}: {name or 'none'} "
+            f"(wmctrl exit {completed.returncode})"
+        )
+        return name
+
+    def _active_window(self) -> str:
+        """``_NET_ACTIVE_WINDOW`` as reported by ``xprop``, or ``"?"``."""
+        completed = self._run(
+            ["xprop", "-root", "_NET_ACTIVE_WINDOW"],
+            check=False,
+            action="read the active window",
+        )
+        return parse_active_window(completed.stdout or "")
+
+    def _focus_window(self, window: str) -> None:
+        """Focus ``window``, activating it when a window manager can do that.
+
+        ``windowfocus`` only calls ``XSetInputFocus``; with a WM present the
+        window is also *activated*, which is what an accelerator needs. Without
+        one, ``windowactivate`` fails and ``windowfocus`` is the only option; the
+        driver records which path it took.
+        """
+        if self._window_manager():
+            activated = self._run(
+                ["xdotool", "windowactivate", "--sync", str(window)],
+                check=False,
+                action="xdotool windowactivate",
+            )
+            if activated.returncode == 0:
+                return
+            self._record(
+                "note: xdotool windowactivate failed with a window manager "
+                f"present (exit {activated.returncode}), falling back to "
+                "windowfocus"
+            )
+        super()._focus_window(window)
+
     # -- the capability ----------------------------------------------------
     def set_connection_mode(self, mode: str, *, timeout_s: float = 0.0) -> str:
         """Change the simulator's connection state through its own menu.
@@ -937,6 +1055,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 f"unknown mode {mode!r}; expected one of {sorted(MODE_INI_VALUES)}"
             )
         window = self._require_window()
+        self._window_manager()
         self._focus_window(window)
         # Baseline for the open/close checks: only windows that appear after this
         # point belong to the menu action.
@@ -982,25 +1101,37 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _open_menu(
         self, window: str, baseline: Sequence[int], mnemonic: str
     ) -> Tuple[str, int]:
-        """Send the accelerator until the menu is observed to open.
+        """Open the menu, proving it opened before anything else is sent.
 
         Returns the variant that worked and the attempt count. Variants cover the
-        two ways this window accepts a chord: one tap, and a held key with the
-        modifier pressed around it. Retrying is what makes an unreliable
-        activation visible: every attempt is logged with the window list it saw,
-        and exhausting them fails with that history instead of sending arrows.
+        ways this window accepts the action: one ``key`` tap, ``Alt`` held around
+        the letter, and a **mouse click on the ``Settings`` label** computed from
+        the window capture. All three are ordinary GTK paths; the log records
+        which one worked, so an unreliable one is visible rather than assumed.
+
+        Measured at ``4dad35c``: neither accelerator variant opened anything in
+        either transition scenario (three attempts, no new window), which is why
+        the click is part of the rotation rather than a last resort behind an
+        environment variable.
         """
         last_state = "no attempt was made"
         for attempt in range(1, MENU_OPEN_ATTEMPTS + 1):
             variant = MENU_OPEN_VARIANTS[(attempt - 1) % len(MENU_OPEN_VARIANTS)]
             self._focus_window(window)
-            if variant == "tap":
-                self._run(
-                    xdotool_key_command(mnemonic, 1),
-                    action=f"open the menu ({variant})",
-                )
-            else:
-                self._send_chord(window, mnemonic)
+            try:
+                if variant == "tap":
+                    self._run(
+                        xdotool_key_command(mnemonic, 1),
+                        action=f"open the menu ({variant})",
+                    )
+                elif variant == "hold":
+                    self._send_chord(window, mnemonic)
+                else:
+                    self._click_menu_bar(window)
+            except DriverError as error:
+                last_state = f"attempt {attempt} ({variant}): {error}"
+                self._record(f"the menu could not be opened, {last_state}; retrying")
+                continue
             opened = self._wait_for_viewable_new(window, baseline, MENU_OPEN_TIMEOUT_S)
             if opened:
                 self._record(
@@ -1019,13 +1150,134 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             "the simulator's menu did not open after "
             f"{MENU_OPEN_ATTEMPTS} attempt(s), so no arrow was sent.\n"
             f"  {last_state}\n"
-            f"  focus reports {self._window_focus()!r} (simulator {window})\n"
-            "Each attempt focused the window and sent the Settings mnemonic as "
-            f"one of {', '.join(MENU_OPEN_VARIANTS)}. Without a window manager GTK "
-            "reaches the menubar only when the simulator holds the X input focus, "
-            "so a persistent failure here is an activation problem, not the app's "
-            "connection mode."
+            f"  focus reports {self._window_focus()!r} (simulator {window}), "
+            f"active window {self._active_window()}, window manager "
+            f"{self._window_manager() or 'none'}\n"
+            "Each attempt focused the window and opened Settings as one of "
+            f"{', '.join(MENU_OPEN_VARIANTS)}. The click variant reads the label "
+            "from the window capture, so a run that fails all three has either no "
+            "working activation path or no recognisable menu bar - the strip it "
+            "read is in logs/driver.log."
         )
+
+    def _click_menu_bar(self, window: str) -> None:
+        """Click the ``Settings`` label, located in the window capture."""
+        point = self._menu_bar_point(window)
+        geometry = self._geometry(window)
+        x, y = point
+        width = geometry.get("width", 0)
+        height = geometry.get("height", 0)
+        if not (0 <= x < width and 0 <= y < height):
+            raise DriverError(
+                f"the Settings label was computed at {x},{y}, which is outside the "
+                f"{width}x{height} simulator window"
+            )
+        self._run(
+            [
+                "xdotool",
+                "mousemove",
+                "--window",
+                str(window),
+                str(x),
+                str(y),
+                "click",
+                "1",
+            ],
+            action=f"click the Settings label at {x},{y}",
+        )
+
+    def _menu_bar_point(self, window: str) -> Tuple[int, int]:
+        """The ``Settings`` label centre in window coordinates.
+
+        The menu bar is the window's top strip and its labels are the only ink
+        there, so the strip is split into column runs and the measured label
+        order (``File``, ``Settings``, ...) picks the second. The point is
+        therefore a function of the capture, not of a hard-coded offset, and the
+        runs are logged so a wrong strip is diagnosable.
+        """
+        pinned = os.environ.get(ENV_NATIVE_SETTINGS_POINT, "").strip()
+        if pinned:
+            parsed = parse_point(pinned)
+            if parsed is None:
+                raise DriverError(
+                    f"{ENV_NATIVE_SETTINGS_POINT}={pinned!r} is not 'x,y'"
+                )
+            self._record(
+                f"Settings label pinned by {ENV_NATIVE_SETTINGS_POINT} at "
+                f"{parsed[0]},{parsed[1]}"
+            )
+            return parsed
+
+        height = MENU_BAR_HEIGHT
+        override = os.environ.get(ENV_NATIVE_MENU_BAR_HEIGHT, "").strip()
+        if override:
+            try:
+                height = int(override)
+            except ValueError as error:
+                raise DriverError(
+                    f"{ENV_NATIVE_MENU_BAR_HEIGHT}={override!r} is not an integer"
+                ) from error
+            if height <= 0:
+                raise DriverError(
+                    f"{ENV_NATIVE_MENU_BAR_HEIGHT} must be positive, got {height}"
+                )
+
+        capture = self.artifact_dir / "logs" / "menu-bar-window.png"
+        root = self._root_capture(capture.with_name("menu-bar-root.png"))
+        geometry = self._geometry(window)
+        rect = ScreenRect(
+            x=geometry.get("x", 0),
+            y=geometry.get("y", 0),
+            width=geometry.get("width", 0),
+            height=geometry.get("height", 0),
+        )
+        completed = self._run(
+            crop_command(root, rect, capture),
+            check=False,
+            action="crop the window for the menu bar",
+        )
+        if completed.returncode != 0 or not capture.is_file():
+            raise DriverError(
+                "could not crop the simulator window to read its menu bar: exit "
+                f"{completed.returncode}\n{tail((completed.stderr or '').splitlines())}"
+            )
+        strip = capture.with_name("menu-bar-strip.png")
+        strip_geometry = ScreenRect(x=0, y=0, width=rect.width, height=height)
+        cropped = self._run(
+            crop_command(capture, strip_geometry, strip),
+            check=False,
+            action="crop the menu-bar strip",
+        )
+        if cropped.returncode != 0 or not strip.is_file():
+            raise DriverError(
+                f"could not crop the top {height} row(s) of the window: exit "
+                f"{cropped.returncode}\n{tail((cropped.stderr or '').splitlines())}"
+            )
+        dump = self._run(
+            ["convert", str(strip), "-depth", "8", "txt:-"],
+            check=False,
+            action="pixel dump of the menu bar",
+        )
+        pixels = parse_pixel_dump(dump.stdout or "")
+        runs = ink_runs(pixels, rect.width, height)
+        point = settings_point(runs, height)
+        self._record(
+            f"menu bar (top {height} row(s) of the {rect.width}x{rect.height} "
+            f"window): {len(runs)} label run(s) [{describe_runs(runs)}] -> "
+            f"Settings at {point if point else 'not found'}; strip kept at {strip}"
+        )
+        if point is None:
+            raise DriverError(
+                f"could not find the Settings label in the top {height} row(s) of "
+                f"the simulator window: {len(runs)} label run(s) "
+                f"[{describe_runs(runs)}], and the measured menu bar has "
+                "File, Settings, Simulation, Data Fields, adb Connection, Help.\n"
+                f"The strip is kept at {strip}. Pin the label with "
+                f"{ENV_NATIVE_SETTINGS_POINT}=x,y or the strip height with "
+                f"{ENV_NATIVE_MENU_BAR_HEIGHT}=<rows>."
+            )
+        return point
+
 
     def _send_chord(self, window: str, mnemonic: str) -> None:
         """Send ``alt+<letter>`` as held keys, with the window focused.
@@ -1067,7 +1319,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return (
             f"{len(current)} child window(s), {len(new)} new "
             f"({new or 'none'}), viewable new: "
-            f"{self._viewable_menu_windows(baseline) or 'none'}"
+            f"{self._viewable_menu_windows(baseline) or 'none'}, "
+            f"active window {self._active_window()}, window manager "
+            f"{self._window_manager() or 'none'}"
         )
 
     def _wait_for_viewable_new(

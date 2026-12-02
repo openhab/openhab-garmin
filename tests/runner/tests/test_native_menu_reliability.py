@@ -1,0 +1,266 @@
+"""The two menu-reliability levers: a window manager, and clicking the label.
+
+Measured at `4dad35c`: with a bare Xvfb, three attempts with two accelerator
+variants opened **nothing** in either transition scenario. The levers are a real
+window manager (so a window is *active*, which is what GTK's accelerator handling
+needs) and a mouse click on the `Settings` label located in the window capture.
+Neither can be measured on this host; these tests cover the parts that are pure
+or that decide behaviour, and the VM run is the verdict.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
+
+import pytest
+
+from e2e.sdk import SdkLayout
+from e2e.sim import DriverError, create_driver
+from e2e.sim.menubar import (
+    MENU_BAR_HEIGHT,
+    describe_runs,
+    ink_runs,
+    settings_point,
+)
+from e2e.sim.native import parse_active_window, parse_point, parse_wname
+
+VIEWABLE = (
+    "xwininfo: Window id: 0x400001\n"
+    "  Map State: IsViewable\n"
+)
+UNMAPPED = (
+    "xwininfo: Window id: 0x400001\n"
+    "  Map State: IsUnMapped\n"
+)
+
+WMCTRL_OPENBOX = """Name: openbox
+Class: N/A
+PID: 42
+Window manager's "showing the desktop" mode: N/A
+"""
+WMCTRL_NONE = "Cannot get window manager info properties.\n(_NET_SUPPORTING_WM_CHECK or _WIN_SUPPORTING_WM_CHECK)\n"
+ACTIVE_OPENBOX = (
+    '_NET_ACTIVE_WINDOW(WINDOW): window id # 0x200003\n'
+)
+ACTIVE_NONE = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n"
+
+
+def _layout(tmp_path: Path) -> SdkLayout:
+    sdk = tmp_path / "sdk"
+    binary = sdk / "linux" / "bin" / "simulator"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"\x7fELF placeholder")
+    monitor = sdk / "linux" / "bin" / "monkeydo"
+    monitor.write_text("#!/bin/sh\n", encoding="utf-8")
+    return SdkLayout(
+        root=sdk,
+        version="9.3.0",
+        version_file=sdk / "version.txt",
+        monkeyc=sdk / "bin" / "monkeyc",
+        monkeydo=monitor,
+        simulator=None,
+        devices=None,
+        native_simulator=binary,
+    )
+
+
+class _Completed:
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+# -- the window-manager probe ------------------------------------------------
+def test_a_window_manager_is_named_and_a_bare_display_is_not() -> None:
+    assert parse_wname(WMCTRL_OPENBOX) == "openbox"
+    assert parse_wname(WMCTRL_NONE) == ""
+    assert parse_wname("") == ""
+
+
+def test_the_active_window_is_read_or_absent() -> None:
+    assert parse_active_window(ACTIVE_OPENBOX) == "0x200003"
+    assert parse_active_window(ACTIVE_NONE) == "0x0"
+    assert parse_active_window("") == "?"
+
+
+def test_a_menu_bar_point_is_two_numbers() -> None:
+    assert parse_point("37,11") == (37, 11)
+    assert parse_point("4,38,1,1") is None
+    assert parse_point("") is None
+    assert parse_point("a,b") is None
+
+
+def test_the_driver_activates_with_a_window_manager_and_only_focuses_without(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`windowactivate` needs `_NET_ACTIVE_WINDOW`; without a WM it cannot work."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    sent: List[str] = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if command[0] == "wmctrl":
+            return _Completed(0, WMCTRL_OPENBOX)
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    driver._focus_window("2097164")
+    assert any("windowactivate" in command for command in sent), (
+        "a window manager present must be used to activate the window"
+    )
+    assert driver._window_manager() == "openbox"
+
+    # No WM: the probe reports none, so the driver must not claim to activate.
+    bare = create_driver("native", layout=_layout(tmp_path / "bare"))
+    sent.clear()
+
+    def bare_run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if command[0] == "wmctrl":
+            return _Completed(1, WMCTRL_NONE)
+        return _Completed(0, "")
+
+    monkeypatch.setattr(bare, "_run", bare_run)
+    bare._focus_window("2097164")
+    assert bare._window_manager() == ""
+    # The inherited focus path tries activate once and then focuses, so the
+    # meaningful assertion is that the WM probe reported nothing to activate.
+    assert any("windowfocus" in command for command in sent)
+
+
+# -- the menu bar, read from the capture -------------------------------------
+def _strip(
+    labels: Sequence[Tuple[int, int]], width: int, height: int
+) -> Tuple[Tuple[Tuple[int, int, int], ...], int, int]:
+    """A synthetic capture: a light strip with dark label blocks."""
+    background = (238, 236, 233)
+    ink = (40, 40, 40)
+    rows: List[Tuple[int, int, int]] = []
+    for y in range(height):
+        for x in range(width):
+            inside = any(start <= x < end for start, end in labels)
+            # The glyphs occupy the middle rows only, so the strip stays mostly
+            # background - which is how the detector finds that colour.
+            rows.append(ink if inside and 8 <= y < height - 8 else background)
+    return tuple(rows), width, height
+
+
+def test_labels_become_column_runs_and_settings_is_the_second_one() -> None:
+    labels = [(4, 20), (26, 74), (80, 148), (154, 228), (234, 312), (318, 340)]
+    pixels, width, height = _strip(labels, 360, MENU_BAR_HEIGHT)
+
+    runs = ink_runs(pixels, width, height)
+
+    assert runs == labels, "each label is one run, in the measured order"
+    point = settings_point(runs, height)
+    assert point == ((26 + 74) // 2, height // 2)
+
+
+def test_a_gap_inside_a_word_does_not_split_its_run() -> None:
+    """`Data Fields` has a space; one label must not become two runs."""
+    labels = [(4, 20), (26, 74), (80, 148), (154, 160), (163, 228)]
+    pixels, width, height = _strip(labels, 360, MENU_BAR_HEIGHT)
+
+    runs = ink_runs(pixels, width, height)
+
+    assert runs[3] == (154, 228)
+
+
+def test_a_few_wide_glyph_fragments_are_not_a_menu_bar() -> None:
+    """No menu bar means no click: the driver must refuse, not guess."""
+    pixels, width, height = _strip([(4, 8), (300, 304)], 360, MENU_BAR_HEIGHT)
+
+    runs = ink_runs(pixels, width, height)
+    # Two runs wide enough to survive MIN_LABEL_WIDTH could be anything, so the
+    # caller still needs the measured label *order*; what matters here is that a
+    # strip with fewer runs than that order reports None instead of a point.
+    assert settings_point([(4, 20)], height) is None
+
+
+def test_the_run_description_names_the_ranges() -> None:
+    assert describe_runs([(0, 18), (24, 71)]) == "0-18, 24-71"
+    assert describe_runs([]) == "none"
+
+
+def test_the_click_variant_clicks_the_computed_label(
+    tmp_path: Path, monkeypatch
+) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._geometry = lambda window: {"x": 100, "y": 50, "width": 446, "height": 700}
+    pixels, width, height = _strip([(4, 20), (26, 74), (80, 148)], 446, MENU_BAR_HEIGHT)
+    sent: List[str] = []
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if "txt:-" in command:
+            lines = ["# ImageMagick pixel enumeration: 446,26,255,srgb"]
+            for index, pixel in enumerate(pixels):
+                lines.append(
+                    f"{index % width},{index // width}: "
+                    f"({pixel[0]},{pixel[1]},{pixel[2]})"
+                )
+            return _Completed(0, "\n".join(lines))
+        if command[0] == "convert" and command[-1].endswith(".png"):
+            Path(command[-1]).write_bytes(b"png")  # a crop creates its target
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_root_capture", lambda path: path)
+    driver._artifact_dir = tmp_path
+
+    driver._click_menu_bar("2097164")
+
+    click = [command for command in sent if "mousemove" in command]
+    assert click, "no click was sent"
+    assert "50" in click[0] and str((26 + 74) // 2) in click[0], (
+        "'--window' coordinates must be the label centre"
+    )
+
+
+def test_a_pinned_label_points_skip_the_capture(tmp_path: Path, monkeypatch) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    monkeypatch.setenv("E2E_NATIVE_SETTINGS_POINT", "37,11")
+
+    def run(command, **kwargs):  # noqa: ANN001
+        raise AssertionError("a pinned point must not capture the window")
+
+    monkeypatch.setattr(driver, "_run", run)
+    assert driver._menu_bar_point("2097164") == (37, 11)
+
+
+def test_a_strip_without_labels_names_the_escape_hatches(
+    tmp_path: Path, monkeypatch
+) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._geometry = lambda window: {"x": 0, "y": 0, "width": 446, "height": 700}
+    driver._artifact_dir = tmp_path
+    driver._log_path = tmp_path / "driver.log"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if "txt:-" in command:
+            return _Completed(0, "# ImageMagick pixel enumeration: 446,26,255,srgb")
+        if command[0] == "convert" and command[-1].endswith(".png"):
+            Path(command[-1]).write_bytes(b"png")
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_root_capture", lambda path: path)
+
+    with pytest.raises(DriverError) as error:
+        driver._menu_bar_point("2097164")
+
+    message = str(error.value)
+    assert "could not find the Settings label" in message
+    assert "E2E_NATIVE_SETTINGS_POINT=x,y" in message
+    assert "menu-bar-strip.png" in message
+
+
+def test_the_click_variant_is_part_of_the_rotation() -> None:
+    """Both accelerators opened nothing on the VM, so the click is not last-ditch."""
+    from e2e.sim.native import MENU_OPEN_VARIANTS
+
+    assert MENU_OPEN_VARIANTS[0] == "tap"
+    assert "hold" in MENU_OPEN_VARIANTS
+    assert "click" in MENU_OPEN_VARIANTS

@@ -34,10 +34,11 @@
 # The offline -> BLE leg depends on the driver observing the menu open; earlier
 # runs reported `popup window(s) none` for it and reached BLE anyway, so it is
 # **not proven** until a run logs `menu opened by ... on attempt ...` for that
-# selection. Wi-Fi -> offline was tried and removed: the app only takes that
-# branch on a poll tick it does not schedule while connected, so it passed at one
-# head and failed at the next with identical connection code (see
-# tests/docs/simulator-driver.md).
+# selection. The driver tries a tap of `alt+s`, Alt held, and a click on the
+# `Settings` label (read from the window capture) in that order. Wi-Fi -> offline
+# was tried and removed: the app only takes that branch on a poll tick it does not
+# schedule while connected, so it passed at one head and failed at the next with
+# identical connection code (see tests/docs/simulator-driver.md).
 
 name: connection-ble-offline
 description: BLE to offline and back while the app runs, including the offline command toast.

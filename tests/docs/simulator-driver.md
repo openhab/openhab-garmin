@@ -1342,12 +1342,60 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
 | launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app; declared hit areas remain as fallbacks |
 | language | the ini is read back after writing: `eng` must have no `Language` key and a requested code must have its numeric index, or the start fails instead of running in a stale language |
-| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. Each of the two selections is driven **and proven separately**: any viewable popup is closed first, the accelerator is retried until a new viewable popup is observed, and the popup is closed and re-checked before the next selection. Nothing is sent into a menu that is not open — exhausting the retries fails the step naming the window list, the focus state and the two accelerator variants that were tried (see "A menu action is only sent into a menu that is open") |
+| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. Each of the two selections is driven **and proven separately**: any viewable popup is closed first, `Settings` is opened and observed (accelerator tap, then Alt held, then a **mouse click on the label read out of the window capture** - see "The menu never opened" below), and the popup is closed and re-checked before the next selection. Nothing is sent into a menu that is not open — exhausting the retries fails the step naming the window list, the focus state, the active window, the window manager and the variants that were tried |
 
 The driver never claims that a menu action worked. It sends the keys, records
 the popup windows that appeared (X can see them natively) and returns that
 evidence; `_do_connection` in `e2e/engine.py` fails the step unless the app
 prints a new `E2E:CONNECTION;mode=<target>` after it.
+
+### The menu never opened, so the driver has two measured levers
+
+Measured at `4dad35c`, on a bare `Xvfb`: **neither accelerator opened
+anything**, in either transition scenario, in three attempts each.
+```text
+the menu did not open, attempt 1 (tap):  4 child window(s), 0 new (none), viewable new: none; retrying
+the menu did not open, attempt 2 (hold): 4 child window(s), 0 new (none), viewable new: none; retrying
+the menu did not open, attempt 3 (tap):  4 child window(s), 0 new (none), viewable new: none; retrying
+FAILED step 4 (connection): the simulator's menu did not open after 3 attempt(s), so no arrow was sent
+```
+
+The same sequences had opened menus minutes earlier (`bd3af54`: `connection-ble-offline`'s
+Wi-Fi leg opened seven viewable popups while `connection-ble-wifi` failed to open
+its own), so this is not a build difference - it is nondeterminism. Two levers
+address it, and they are tried in this order, each measured:
+
+1. **A window manager.** Without one, no window is ever *active*, and a GTK
+   accelerator has nothing to route to. The image installs `openbox` and
+   `wmctrl`; the entrypoint starts `openbox` on the display **before** staging,
+   with `<decor>no</decor>` so a titlebar cannot move the client window (the
+   canvas detection and the 446x700 goldens are anchored to the window as it is),
+   and waits for `wmctrl -m` to name it. A WM that never takes the root is a
+   warning, not a dead runner. The driver asks `wmctrl -m` once, uses
+   `xdotool windowactivate --sync` when a WM answers and `windowfocus` when none
+   does, and records the WM name and `_NET_ACTIVE_WINDOW` in every menu failure.
+   `matchbox` is not used: it is recorded as destroying the screen rectangle.
+2. **Click the `Settings` label.** A pointer clicks this window reliably (the
+   offline-command press is a verified click), so the third variant reads the
+   menu bar out of the window capture and clicks it: the top
+   `MENU_BAR_HEIGHT` rows are split into **ink runs**
+   ([`sim/menubar.py`](../runner/e2e/sim/menubar.py)), and the measured label
+   order (`File`, `Settings`, `Simulation`, `Data Fields`, `adb Connection`,
+   `Help`) picks the second. No OCR and no hard-coded offset: the point is a
+   function of the capture, so a build that draws its menu differently either
+   yields the right label or refuses. `E2E_NATIVE_SETTINGS_POINT=x,y` pins the
+   point and `E2E_NATIVE_MENU_BAR_HEIGHT=<rows>` pins the strip; both are logged.
+
+The rotation is `tap`, `hold`, `click`, and `MENU_OPEN_ATTEMPTS` retries stay in
+place whatever the primary mechanism becomes. **Neither lever is measured yet**:
+`4dad35c` was the state before either existed. The VM run answers which one makes
+`alt+s` open the menu (or whether the click is what does), and the driver log
+names it - `menu opened by <variant> on attempt <n>`.
+
+If a window manager turns out to change the window geometry or position, the
+goldens are the symptom: they are whole-window captures, so re-capture rather
+than re-baseline silently, and say which. The canvas detector measures itself, so
+a moved window is not itself a failure.
 
 ### A menu action is only sent into a menu that is open
 
@@ -1651,6 +1699,16 @@ index 7) and the input limitation below.
 
 ### The native driver and the connection transition
 
+**The menu's activation path is the open question, and both levers for it are
+unmeasured.** At `4dad35c` no accelerator variant opened the menu in either
+transition scenario, so this revision adds a window manager (openbox, proved by
+`wmctrl -m`) and a click on the `Settings` label read out of the window capture.
+Which one makes the menu open, and whether `alt+s` becomes reliable once a window
+is active, can only be answered by a VM run: the driver log prints the window
+manager, the active window, the ink runs it read and `menu opened by <variant> on
+attempt <n>`. Do not merge an accelerator-only claim on the strength of a run that
+did not open the menu.
+
 These were written and unit-tested without a Linux host, so none of them has
 executed yet. They are the gate before `native` replaces `wine`, in this order:
 
@@ -1707,8 +1765,7 @@ BLE", and the coverage entries say so:
 | --- | --- | --- |
 | BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
 | BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
-| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it |
-| offline → BLE | **not proven** | same reason, same leg |
+| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it || offline → BLE | **not proven** | same reason, same leg |
 | Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
 
 `communication.transitions` is therefore marked covered for the BLE → Wi-Fi and

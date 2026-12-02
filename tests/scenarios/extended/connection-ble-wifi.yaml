@@ -15,13 +15,15 @@
 #
 # The driver proves each menu action opened before it sends any arrow, and fails
 # the step ("the menu did not open after N attempt(s)") instead of waiting for a
-# mode change that was never requested. Recorded evidence: BLE -> Wi-Fi has
-# opened the menu on every VM run (seven viewable popups). The return leg,
-# Wi-Fi -> BLE, has never been observed to open a popup; earlier runs reported
-# `popup window(s) none` and passed only because the app reported BLE anyway.
-# Until a run shows the guard opening that menu, treat Wi-Fi -> BLE as **not
-# proven** by this scenario and read the driver log for
-# `menu opened by ... on attempt ...` on both legs.
+# mode change that was never requested. It tries three mechanisms in rotation -
+# a tap of `alt+s`, Alt held around the letter, and a mouse click on the
+# `Settings` label read out of the window capture - because at `4dad35c` neither
+# accelerator opened anything on a bare Xvfb. The log line to read is
+# `menu opened by <variant> on attempt <n>`: it states which leg was really
+# driven. Recorded evidence: BLE -> Wi-Fi has opened the menu on every run that
+# logged a popup (seven viewable popups). The return leg, Wi-Fi -> BLE, was never
+# observed to open before the guard landed; treat it as **not proven** until a
+# run logs an open for it.
 #
 # The painted mode indicator and the settings-menu "Connection mode" value are
 # visual: the harness has no text assertion, so they are captured for review and

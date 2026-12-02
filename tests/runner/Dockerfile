@@ -60,6 +60,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # libwebkit2gtk-4.0-37, libsecret-1-0, libnotify4, libusb-1.0-0 and
 # librsvg2-common for `--driver native` (librsvg2-common supplies the Adwaita
 # icons; x11-xkb-utils supplies xkbcomp, which GTK uses for the keymap).
+#
+# `openbox` and `wmctrl` exist for one measured reason: with no window manager no
+# window is ever *active*, and the simulator's `alt+s` accelerator opened nothing
+# at all (measured at 4dad35c). A WM gives GTK an active window to route the
+# accelerator to; `wmctrl` is how the entrypoint and the driver prove which WM
+# owns the display. `matchbox` is deliberately **not** used: the driver docs
+# record it destroying the screen rectangle, which would break canvas detection
+# and every golden. `xprop` comes from x11-utils.
 RUN dpkg --add-architecture i386 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -79,6 +87,8 @@ RUN dpkg --add-architecture i386 \
         x11-xkb-utils \
         xauth \
         xdotool \
+        openbox \
+        wmctrl \
         imagemagick \
         unzip \
         zip \
