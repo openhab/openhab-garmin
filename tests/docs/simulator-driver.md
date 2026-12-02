@@ -1441,6 +1441,38 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
+### A window that covers the canvas is not chrome
+
+Measured at `037aaa0`: nine launch retries, every input variant, and the app never
+left the glance - while the pointer log showed the frame working perfectly:
+
+```text
+pointer target: window (356,145) -> screen (736,388) with the window at +380+243 446x607
+pointer reports window 4194566 at (736,388)
+```
+
+`4194566` is one of the three windows the readiness snapshot had recorded as
+"permanent". So the click went to it, and keyboard input went to it as the active
+child: a window that **covers the canvas** swallows both. Excluding it as chrome
+blinded the leak check, misdirected the pointer and ate the keys - one cause, three
+symptoms, which is why the failure appeared exactly when the exclusion landed.
+
+The permanent set is therefore "windows that exist before the first menu **and do not
+cover the canvas**", and each candidate is described so the next run answers "what are
+these three?" from the log rather than by experiment:
+
+```text
+window 4194566 covers the device canvas, so it is not permanent chrome:
+window 4194566: 446x607 at +380+243, class gtk, name CIQ Simulator, covers the canvas
+simulator windows: 1 permanent viewable child(ren) [4194318] of 2 viewable (…)
+```
+
+Coverage is judged by the canvas centre, not by full overlap: a popup smaller than the
+screen still takes the click that matters. A covering window is **closed before any
+press** (`_prepare_press_frame` calls `_clear_covering_windows`, so the launch sequence
+is covered too) and one that survives fails the press with its geometry, class and
+name instead of nine silent retries.
+
 ### One frame for the pointer, not just for the press
 
 Measured at `a094cc9`, twice with the same message:
