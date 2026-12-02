@@ -349,7 +349,9 @@ waivers:
       none" in every run, pass or fail, so the app reported BLE without the menu
       having been driven. The driver now refuses to send an arrow into a menu it
       has not observed to open, so a green run at that head proves the leg or
-      fails; a run before it does not. Wi-Fi -> offline is **not proven** either:
+      fails; a run before it does not. With openbox active at a2d0523 the leg did
+      log "menu opened by tap on attempt 1", so the mechanism works and only a
+      complete green run is outstanding. Wi-Fi -> offline is **not proven** either:
       the app changes state on a poll tick that reads the Wi-Fi capability first,
       and in WIFI_CONNECTED it does not poll, so whether a tick arrives is not
       under the harness's control (measured: one pass at d8b9490, one failure at

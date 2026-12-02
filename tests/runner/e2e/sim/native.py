@@ -173,6 +173,12 @@ _SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 #: before the detector calls it the device canvas.
 MIN_CANVAS_INK = 0.005
 
+#: How many captures the canvas detector may take before it gives up. Two
+#: consecutive captures must agree: the same screen located at two different
+#: offsets in one session is a false premise, not a canvas (measured at
+#: `a2d0523`: `+78+139`, `+78+136`, `+78+91` and `+77+237` for one screen).
+CANVAS_DETECT_ROUNDS = 4
+
 _PIXEL_LINE = re.compile(r"^\s*(\d+),(\d+):\s*\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
 
 
@@ -723,7 +729,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return target
 
     def _detect_screen_rect(self) -> None:
-        """Find the device canvas in the window and refuse a wrong one."""
+        """Find the device canvas in the window and refuse a wrong one.
+
+        The canvas is **derived from repeated captures, not discovered once**.
+        Measured at `a2d0523`: across runs in one session the "most ink" rule
+        returned `+78+139`, `+78+136`, `+78+91` and `+77+237` for the same screen,
+        because a 260x260 region of a mostly-dark watch face matches in several
+        places and ink density cannot tell them apart (a blank screen is nearly
+        all ink). A wrong canvas maps declared hit areas outside the window, and
+        the press refuses with a point like `(757,513)`: a true diagnosis of a
+        false premise.
+
+        So the locator runs until two **consecutive** captures agree on the same
+        rectangle, which is the stable offset the screen actually occupies. A
+        build that never agrees is refused with every position it saw, and
+        `E2E_NATIVE_SCREEN_RECT` is named as the pin.
+        """
         device = self._require_started()
         window = self._require_window()
         declared = (device.screen_width, device.screen_height)
@@ -744,9 +765,65 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             return
 
         geometry = self._geometry(window)
+        seen: List[CanvasDetection] = []
+        for round_number in range(1, CANVAS_DETECT_ROUNDS + 1):
+            found = self._locate_screen_rect(window, declared, round_number)
+            if found is not None:
+                seen.append(found)
+                if (
+                    len(seen) >= 2
+                    and (seen[-1].x, seen[-1].y)
+                    == (seen[-2].x, seen[-2].y)
+                ):
+                    self._detected_screen_rect = ScreenRect(
+                        x=geometry.get("x", 0) + found.x,
+                        y=geometry.get("y", 0) + found.y,
+                        width=found.width,
+                        height=found.height,
+                    )
+                    self._record(
+                        f"device canvas agreed on round {round_number} of "
+                        f"{CANVAS_DETECT_ROUNDS} at +{found.x}+{found.y} in the "
+                        f"{geometry.get('width', 0)}x{geometry.get('height', 0)} "
+                        f"window ({self._detected_screen_rect.x},"
+                        f"{self._detected_screen_rect.y} on screen), "
+                        f"{found.width}x{found.height}, ink {found.fraction:.1%}; "
+                        f"declared display.location {self._definition.display} is "
+                        "art space and is not used for clicks"
+                    )
+                    return
+
+        positions = ", ".join(f"+{item.x}+{item.y}" for item in seen) or "none found"
+        raise DriverError(
+            f"could not agree on a {declared[0]}x{declared[1]} device canvas in the "
+            f"{geometry.get('width', 0)}x{geometry.get('height', 0)} simulator "
+            f"window: {CANVAS_DETECT_ROUNDS} capture(s) located "
+            f"{len(seen)} region(s) at {positions}, and no two consecutive "
+            "captures matched.\n"
+            "Ink density cannot separate a watch face from window background - a "
+            "blank screen is nearly all ink - so a canvas that moves between "
+            "captures is not usable: clicks computed from it land outside the "
+            "window.\n"
+            "Measure the canvas on a screenshot and pin "
+            f"{ENV_NATIVE_SCREEN_RECT}=x,y,width,height. Taps, the golden crop and "
+            "every pixel verdict need it."
+        )
+
+    def _locate_screen_rect(
+        self, window: str, declared: Tuple[int, int], round_number: int
+    ) -> Optional[CanvasDetection]:
+        """One capture and one locator run; ``None`` when nothing is screen-sized.
+
+        Separate so the agreement loop can be unit-tested without ImageMagick.
+        """
+        geometry = self._geometry(window)
         width, height = geometry.get("width", 0), geometry.get("height", 0)
-        root = self._root_capture(self.artifact_dir / "logs" / "screen-detect-root.png")
-        crop = root.with_name("screen-detect-window.png")
+        root = self._root_capture(
+            self.artifact_dir
+            / "logs"
+            / f"screen-detect-root-{round_number}.png"
+        )
+        crop = root.with_name(f"screen-detect-window-{round_number}.png")
         rect = ScreenRect(
             x=geometry.get("x", 0),
             y=geometry.get("y", 0),
@@ -774,29 +851,18 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             background = (
                 Counter(pixels).most_common(1)[0][0] if pixels else "<no pixels>"
             )
-            raise DriverError(
-                f"could not find a {declared[0]}x{declared[1]} device canvas in the "
-                f"{width}x{height} simulator window: no screen-sized region has "
-                f"more than {MIN_CANVAS_INK:.1%} pixels differing from the window "
-                f"background {background}.\n"
-                f"The window capture is kept at {crop}.\n"
-                "Measure the canvas and pin "
-                f"{ENV_NATIVE_SCREEN_RECT}=x,y,width,height; taps, the golden crop "
-                "and every pixel verdict need it."
+            self._record(
+                f"canvas detection round {round_number}: no "
+                f"{declared[0]}x{declared[1]} region has more than "
+                f"{MIN_CANVAS_INK:.1%} pixels differing from the window "
+                f"background {background} (capture kept at {crop})"
             )
-        self._detected_screen_rect = ScreenRect(
-            x=geometry.get("x", 0) + found.x,
-            y=geometry.get("y", 0) + found.y,
-            width=found.width,
-            height=found.height,
-        )
-        self._record(
-            f"device canvas detected at +{found.x}+{found.y} in the window "
-            f"({self._detected_screen_rect.x},{self._detected_screen_rect.y} on "
-            f"screen), {found.width}x{found.height}, ink {found.fraction:.1%} of the "
-            f"region; declared display.location {self._definition.display} is art "
-            "space and is not used for clicks"
-        )
+        else:
+            self._record(
+                f"canvas detection round {round_number}: +{found.x}+{found.y} "
+                f"{found.width}x{found.height}, ink {found.fraction:.1%}"
+            )
+        return found
 
     def _screen_rect_for(self, window: str, device):  # type: ignore[no-untyped-def]
         if self._detected_screen_rect is not None:
@@ -1057,9 +1123,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         window = self._require_window()
         self._window_manager()
         self._focus_window(window)
-        # Baseline for the open/close checks: only windows that appear after this
-        # point belong to the menu action.
-        baseline = self._children_ids()
+        # Baseline for the open/close checks: the **viewable** windows at this
+        # point. Identity is not enough - a GTK popup that was closed earlier in
+        # the session is reused rather than destroyed, so "a child window that did
+        # not exist before" is the wrong question. What matters is a window that
+        # was not viewable before and is viewable now.
+        baseline = self._menu_baseline()
         evidence = [
             self._drive_menu(window, selection, baseline)
             for selection in connection_menu_selections(mode)
@@ -1314,12 +1383,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
 
     def _menu_state(self, baseline: Sequence[int]) -> str:
         """A one-line description of the menu-relevant windows, for a log."""
-        current = self._children_ids()
-        new = sorted(set(current) - set(baseline))
+        viewable = self._viewable_menu_windows(baseline, quiet=True)
         return (
-            f"{len(current)} child window(s), {len(new)} new "
-            f"({new or 'none'}), viewable new: "
-            f"{self._viewable_menu_windows(baseline) or 'none'}, "
+            f"{len(self._children_ids())} child window(s), "
+            f"{len(baseline)} viewable before, {len(viewable)} newly viewable "
+            f"({viewable or 'none'}), "
             f"active window {self._active_window()}, window manager "
             f"{self._window_manager() or 'none'}"
         )
@@ -1362,26 +1430,82 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return f"menu closed after {closed} Escape(s)"
 
     # -- input after the simulator's own menu ------------------------------
+    def _screen_rect_hint(self) -> str:
+        """Name the measured canvas when a press maps outside the window.
+
+        Measured at `a2d0523`: a canvas detected at `+77+237` mapped the declared
+        ENTER to `(757,513)` in a 446x607 window. The refusal is correct, but the
+        point is a symptom - the canvas is the premise - so the canvas is named
+        here and the pin is offered.
+        """
+        rect = self._detected_screen_rect
+        if rect is None:
+            return ""
+        return (
+            f"The device canvas was measured at +{rect.x}+{rect.y} "
+            f"{rect.width}x{rect.height} on screen, and the click is computed from "
+            "it, so the canvas is the first thing to check: `canvas detection "
+            "round` and `device canvas agreed on round` in logs/driver.log report "
+            "every offset the detector saw.\n"
+            f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height if the rounds did not "
+            "agree.\n"
+        )
+
+    def _menu_baseline(self) -> List[int]:
+        """The windows that are **viewable** right now, excluding the simulator.
+
+        The menu checks ask "what became viewable", not "what is new". Measured on
+        the VM at `a2d0523`: with the WM active, `connection-ble-wifi` logged
+        `16 child window(s), 0 new (none), viewable new: none` for a menu that had
+        opened - the popups were left over from earlier openings in the same
+        session and reused, so a child-window difference saw nothing. That made
+        the verdict depend on how many menus the session had already driven.
+        """
+        simulator = str(getattr(self, "_window", "") or "")
+        viewable: List[int] = []
+        for candidate in self._children_ids():
+            if str(candidate) == simulator:
+                continue
+            text = self._map_state(candidate)
+            if is_viewable(text):
+                viewable.append(candidate)
+        return viewable
+
+    def _map_state(self, window: int) -> str:
+        """``xwininfo -id <id> -stats`` for one window, or ``""``."""
+        completed = self._run(
+            xwininfo_id_command(window),
+            check=False,
+            action=f"xwininfo -id {window}",
+        )
+        return (completed.stdout or "") + (completed.stderr or "")
+
     def _viewable_menu_windows(
         self, baseline: Sequence[int], *, quiet: bool = False
     ) -> List[int]:
-        """Windows that appeared after ``baseline`` and are still **viewable**.
+        """Windows that are **viewable now and were not in ``baseline``**.
 
-        A root-child listing only proves a window exists: a closed GTK popup
-        stays a child until it is destroyed, which is why the first version of
-        this check reported seven "still mapped" popups on a run whose menu had
+        A root-child listing only proves a window exists: a closed GTK popup stays
+        a child until it is destroyed, which is why the first version of this
+        check reported seven "still mapped" popups on a run whose menu had
         closed. ``xwininfo -id <id> -stats`` reports the map state, and only
         ``IsViewable`` can receive a click.
+
+        The comparison is against the *viewable* set, not the child list, because
+        the simulator reuses its popups: a window that already exists but was
+        unmapped is exactly as open as a newly created one, and treating it as
+        closed made the verdict depend on earlier menus in the same session.
         """
-        candidates = sorted(set(self._children_ids()) - set(baseline))
+        simulator = str(getattr(self, "_window", "") or "")
+        baseline_ids = set(baseline)
+        candidates = [
+            window
+            for window in self._children_ids()
+            if str(window) != simulator and window not in baseline_ids
+        ]
         open_windows: List[int] = []
         for window in candidates:
-            completed = self._run(
-                xwininfo_id_command(window),
-                check=False,
-                action=f"xwininfo -id {window}",
-            )
-            text = (completed.stdout or "") + (completed.stderr or "")
+            text = self._map_state(window)
             if is_viewable(text):
                 open_windows.append(window)
             elif not quiet:

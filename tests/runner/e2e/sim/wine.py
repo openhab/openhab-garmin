@@ -3038,6 +3038,15 @@ class WineSimulatorDriver(SimulatorDriver):
             f"{why}; window focused before each key)"
         )
 
+    def _screen_rect_hint(self) -> str:
+        """Extra diagnosis when a press maps outside the window.
+
+        Empty by default; a driver that *measures* the screen rectangle overrides
+        it, because a wrong measurement is the usual reason a declared hit area
+        lands outside the window.
+        """
+        return ""
+
     def _click_declared_key(
         self, window: str, key: SimulatorKey, count: int, hold: bool = False
     ) -> None:
@@ -3048,7 +3057,8 @@ class WineSimulatorDriver(SimulatorDriver):
             raise DriverError(
                 f"the declared {key.describe()} maps to window ({x},{y}), outside "
                 f"the {geometry['width']}x{geometry['height']} simulator window.\n"
-                "The device definition's coordinates and the window disagree; pin "
+                + self._screen_rect_hint()
+                + "The device definition's coordinates and the window disagree; pin "
                 f"{ENV_SCREEN_RECT}=x,y,width,height to the screen rectangle from a "
                 f"screenshot, or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
             )

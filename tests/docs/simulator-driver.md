@@ -1388,15 +1388,72 @@ address it, and they are tried in this order, each measured:
    point and `E2E_NATIVE_MENU_BAR_HEIGHT=<rows>` pins the strip; both are logged.
 
 The rotation is `tap`, `hold`, `click`, and `MENU_OPEN_ATTEMPTS` retries stay in
-place whatever the primary mechanism becomes. **Neither lever is measured yet**:
-`4dad35c` was the state before either existed. The VM run answers which one makes
-`alt+s` open the menu (or whether the click is what does), and the driver log
-names it - `menu opened by <variant> on attempt <n>`.
+place whatever the primary mechanism becomes.
+
+**Measured at `a2d0523` on the VM: the window manager is the mechanism.**
+
+```text
+window manager on :99: Openbox (wmctrl exit 0)
+menu opened by tap on attempt 1: viewable window(s) [4205406]
+menu opened by tap on attempt 1: viewable window(s) [4205406]
+```
+
+Both legs of `connection-ble-offline` opened on the **first** tap attempt with
+openbox active, and that run reached the offline-command step with
+`E2E:CONNECTION;mode=OFFLINE` observed. The same scenario minutes earlier without
+a WM failed all three attempts with no new window. So `openbox` is a **requirement
+of this capability**, not a convenience, and the accelerator is reliable once a
+window is active. The click lever stays as a fallback and as the guard's
+diagnosis; it did not need to fire.
 
 If a window manager turns out to change the window geometry or position, the
 goldens are the symptom: they are whole-window captures, so re-capture rather
 than re-baseline silently, and say which. The canvas detector measures itself, so
-a moved window is not itself a failure.
+a moved window is not itself a failure — but `E2E_NATIVE_SCREEN_RECT` must be
+re-pinned rather than trusted.
+
+### The canvas rectangle is derived, not discovered once
+
+Measured at `a2d0523`, in one session: the detector returned `+78+139` (99.7%
+ink), `+78+136` (99.9%), `+78+91` (95.9%) and `+77+237` (97.1%) for the same
+screen. A 260x260 region of a mostly-dark watch face matches in several places,
+and **ink density cannot tell them apart** — a blank screen is nearly all ink, so
+a high fraction is a symptom, not a signal. Consequences: `connection-ble-wifi`
+failed at the menu (the click lever then read `1 label run [0-446]`, a strip that
+was entirely inked, i.e. the wrong crop), and `connection-ble-offline` failed at
+the press with
+
+```text
+the declared ENTER via onSelect at 356,145 44x69 maps to window (757,513),
+outside the 446x607 simulator window
+```
+
+The refusal was correct; the point was computed from a canvas that is not the
+device's screen. So the rectangle is now **derived from agreement**: the locator
+runs up to `CANVAS_DETECT_ROUNDS` times and the canvas is accepted only when two
+**consecutive** captures give the same offset. A build that never agrees is
+refused with every offset it saw and `E2E_NATIVE_SCREEN_RECT` named as the pin,
+instead of a plausible-looking rectangle that silently mis-maps every click. The
+press refusal now names the measured canvas and the log lines that report each
+round, so the coordinate in the message is read as a symptom of the canvas rather
+than as a device-definition problem.
+
+### A popup is open when it *becomes viewable*, not when it is new
+
+Measured at `a2d0523` with the WM active, `connection-ble-wifi`:
+
+```text
+the menu did not open, attempt 1 (tap): 16 child window(s), 0 new (none),
+                                        viewable new: none, active window 0x60000c, window manager Openbox
+```
+
+Sixteen child windows and nothing "new": the simulator **reuses** its popups, so a
+window that already existed before the action is exactly as open as a newly
+created one. The guard's baseline is therefore the set of windows that are
+**viewable now**, and "open" means "not viewable before, viewable now" — a map
+state transition on identity rather than an identity difference. The bug made the
+verdict depend on how many menus the session had already driven, which is why one
+scenario passed while the other failed minutes apart.
 
 ### A menu action is only sent into a menu that is open
 
@@ -1700,15 +1757,14 @@ index 7) and the input limitation below.
 
 ### The native driver and the connection transition
 
-**The menu's activation path is the open question, and both levers for it are
-unmeasured.** At `4dad35c` no accelerator variant opened the menu in either
-transition scenario, so this revision adds a window manager (openbox, proved by
-`wmctrl -m`) and a click on the `Settings` label read out of the window capture.
-Which one makes the menu open, and whether `alt+s` becomes reliable once a window
-is active, can only be answered by a VM run: the driver log prints the window
-manager, the active window, the ink runs it read and `menu opened by <variant> on
-attempt <n>`. Do not merge an accelerator-only claim on the strength of a run that
-did not open the menu.
+**The window manager is required, and measured.** On the VM at `a2d0523`, with
+openbox active, both legs of `connection-ble-offline` opened on the first tap
+attempt (`menu opened by tap on attempt 1: viewable window(s) [4205406]`) and the
+transition was observed; minutes earlier without a WM the same scenario failed
+all three attempts with no new window. The click lever exists as the fallback and
+was not needed. What remains open is the two harness bugs that run exposed - a
+reused popup counted as closed, and a canvas that moved between captures - both
+fixed since, and neither measured yet.
 
 These were written and unit-tested without a Linux host, so none of them has
 executed yet. They are the gate before `native` replaces `wine`, in this order:
@@ -1766,8 +1822,8 @@ BLE", and the coverage entries say so:
 | --- | --- | --- |
 | BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
 | BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
-| Wi-Fi → BLE | **not proven** | the app reports BLE after the second selection, but at `bd3af54` that selection logged `popup window(s) none` in every run, so the transition was not driven by the menu. Proven only once a run logs `menu opened by ... on attempt ...` for it |
-| offline → BLE | **not proven** | same reason, same leg |
+| Wi-Fi → BLE | **driven at `a2d0523`, not yet green** | the same fix applies: the leg's own popup must be observed, and the run that drove one leg was `connection-ble-offline` |
+| offline → BLE | **driven, not yet green** | at `a2d0523` with openbox active the leg logged `menu opened by tap on attempt 1`, so the guard can now prove it; the run then failed on the canvas instead (see "The canvas rectangle is derived") and has to be repeated |
 | Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
 
 `communication.transitions` is therefore marked covered for the BLE → Wi-Fi and

@@ -264,3 +264,175 @@ def test_the_click_variant_is_part_of_the_rotation() -> None:
     assert MENU_OPEN_VARIANTS[0] == "tap"
     assert "hold" in MENU_OPEN_VARIANTS
     assert "click" in MENU_OPEN_VARIANTS
+
+
+def test_a_reused_popup_counts_as_open_when_it_becomes_viewable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `a2d0523`: 16 child windows, 0 "new", for a menu that opened.
+
+    The simulator reuses its popups, so a window that already existed before the
+    action is exactly as open as a newly created one. Only the *map state*
+    transition matters: not viewable before, viewable now.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    states = {77: UNMAPPED}
+    driver._children_ids = lambda: [1, 77]
+    driver._window = "1"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        window = int(command[2]) if command[0] == "xwininfo" else 0
+        state = states.get(window, "")
+        return type("Completed", (), {"returncode": 0, "stdout": state, "stderr": ""})()
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+
+    assert driver._menu_baseline() == [], "nothing is viewable yet"
+    states[77] = VIEWABLE
+    assert driver._viewable_menu_windows([]) == [77], (
+        "the reused popup is open because it became viewable, not because it is new"
+    )
+
+
+def test_a_popup_that_was_already_viewable_is_not_the_new_menu(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A leftover popup must not be mistaken for the menu this action opened."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._children_ids = lambda: [1, 77]
+    driver._window = "1"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        window = int(command[2]) if command[0] == "xwininfo" else 0
+        state = VIEWABLE if window == 77 else ""
+        return type("Completed", (), {"returncode": 0, "stdout": state, "stderr": ""})()
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+
+    baseline = driver._menu_baseline()
+    assert baseline == [77]
+    assert driver._viewable_menu_windows(baseline) == []
+
+
+# -- the device canvas: agreed, not discovered once --------------------------
+class _Device:
+    id = "fenix7"
+    screen_width = 260
+    screen_height = 260
+
+
+def _canvas_driver(tmp_path: Path, monkeypatch, detections, *, window=(446, 607)):
+    """A driver whose locator returns the given detections in order."""
+    from e2e.sim.native import CanvasDetection
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._require_started = lambda: _Device()
+    driver._require_window = lambda: "2097164"
+    driver._geometry = lambda window_id: {
+        "x": 100,
+        "y": 50,
+        "width": window[0],
+        "height": window[1],
+    }
+    driver._artifact_dir = tmp_path
+    driver._log_path = tmp_path / "driver.log"
+    queued = list(detections)
+
+    def locate(window_id, declared, round_number):  # noqa: ANN001, ARG001
+        item = queued.pop(0) if queued else None
+        if item is None:
+            return None
+        return CanvasDetection(
+            x=item[0], y=item[1], width=260, height=260, ink=1, area=260 * 260
+        )
+
+    monkeypatch.setattr(driver, "_locate_screen_rect", locate)
+    return driver
+
+
+def test_the_canvas_is_accepted_only_when_two_captures_agree(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `a2d0523`: +78+139, +78+136, +78+91, +77+237 for one screen."""
+    driver = _canvas_driver(
+        tmp_path, monkeypatch, [(78, 91), (78, 139), (78, 139)]
+    )
+
+    driver._detect_screen_rect()
+
+    assert driver._detected_screen_rect is not None
+    assert (driver._detected_screen_rect.x, driver._detected_screen_rect.y) == (
+        100 + 78,
+        50 + 139,
+    ), "the window offset is added to the agreed canvas"
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "agreed on round 3" in log
+    assert "+78+139" in log
+
+
+def test_a_canvas_that_never_agrees_is_refused_with_its_positions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A moving canvas maps clicks outside the window, so it is not used."""
+    driver = _canvas_driver(
+        tmp_path, monkeypatch, [(78, 91), (78, 139), (77, 237), (78, 136)]
+    )
+
+    with pytest.raises(DriverError) as error:
+        driver._detect_screen_rect()
+
+    message = str(error.value)
+    assert driver._detected_screen_rect is None
+    assert "+78+91, +78+139, +77+237, +78+136" in message
+    assert "no two consecutive captures matched" in message
+    assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
+
+
+def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> None:
+    """Measured at `a2d0523`: canvas +77+237 mapped ENTER to (757,513) in 446x607.
+
+    The refusal is right; the point is a symptom, so the message must name the
+    measured canvas and the pin instead of only the bad coordinate.
+    """
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._detected_screen_rect = ScreenRect(x=77, y=287, width=260, height=260)
+    driver._geometry = lambda window: {"x": 0, "y": 0, "width": 446, "height": 607}
+    driver._mapper = lambda: type(
+        "Mapper", (), {"point": lambda self, location: (757, 513), "source": "test"}
+    )()
+    key = SimulatorKey(
+        button=Button.ENTER,
+        location=ScreenRect(x=356, y=145, width=44, height=69),
+        source="onSelect",
+    )
+
+    with pytest.raises(DriverError) as error:
+        driver._click_declared_key("2097164", key, 1)
+
+    message = str(error.value)
+    assert "outside the 446x607 simulator window" in message
+    assert "measured at +77+287 260x260" in message
+    assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
+    assert "canvas detection round" in message
+
+
+def test_a_pinned_canvas_skips_every_capture(tmp_path: Path, monkeypatch) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._require_started = lambda: _Device()
+    driver._require_window = lambda: "2097164"
+    monkeypatch.setenv("E2E_NATIVE_SCREEN_RECT", "178,189,260,260")
+
+    def locate(*args, **kwargs):  # noqa: ANN001
+        raise AssertionError("a pinned canvas must not capture")
+
+    monkeypatch.setattr(driver, "_locate_screen_rect", locate)
+    driver._detect_screen_rect()
+
+    assert driver._detected_screen_rect is not None
+    assert driver._detected_screen_rect.x == 178
