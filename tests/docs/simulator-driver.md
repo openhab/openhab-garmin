@@ -1477,6 +1477,7 @@ older ones, both fixed here: `RUNNABLE_LANGUAGES` in the `coverage --json` path
 `Scenario` in `settings.py`, which now has a `TYPE_CHECKING` import.
 
 ### A NameError in a failure message is a launch-path bug
+
 Measured at `42ff821`: every native scenario died at launch with
 
 ```text
@@ -1558,18 +1559,18 @@ window origin +380+243; canvas re-anchored from +77+135 to +457+378 (+77+135 in 
 ```
 
 The canvas was stored in **screen** coordinates, the mapper correctly produced a
-screen point, and the bounds check compared that point against the window **size**
-- so a valid press was rejected as `(757,513) outside the 446x607 window`. The
+screen point, and the bounds check compared that point against the window **size**,
+so a valid press was rejected as `(757,513) outside the 446x607 window`. The
 arithmetic was right; the frame was wrong.
 
 Now:
 
-* the canvas is kept **window-relative** (`_canvas_offset`) as well as on screen;
-* `_prepare_press_frame()` runs before **every** press with geometry read
+- the canvas is kept **window-relative** (`_canvas_offset`) as well as on screen;
+- `_prepare_press_frame()` runs before **every** press with geometry read
   _fresh_ (`xdotool getwindowgeometry`), re-anchors the canvas to the current
   origin and logs it, so a window manager that places or re-places the window
   cannot leave a stale offset behind;
-* `_validate_press_point()` compares in the same frame as the click (the window's
+- `_validate_press_point()` compares in the same frame as the click (the window's
   screen rectangle) and then requires the point to be inside the **canvas**,
   saying which of the two it missed. A press is never rejected "because it was
   compared to the wrong rectangle".
