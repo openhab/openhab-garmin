@@ -68,7 +68,8 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 from ..sdk import require_native_simulator
-from .base import CONNECTION_TRACE_MODES, DriverError
+from ..trace import parse_lines
+from .base import CONNECTION_TRACE_MODES, Button, DriverError
 from .menus import (
     connection_menu_selections,
     menu_key_plan,
@@ -121,6 +122,14 @@ NATIVE_INI_HINT = "simulator.ini"
 #: than the device definition's art-space ``display.location``; the escape hatch
 #: exists for a build the detector cannot read.
 ENV_NATIVE_SCREEN_RECT = "E2E_NATIVE_SCREEN_RECT"
+
+#: How many ``Escape`` presses are used to close a menu window that stayed
+#: mapped after the connection menu was driven, and how long each is waited for.
+MENU_CLOSE_ATTEMPTS = 3
+MENU_CLOSE_TIMEOUT_S = 2.0
+
+#: How long the input canary waits for an app event after a canary press.
+INPUT_CANARY_TIMEOUT_S = 4.0
 
 #: Minimum fraction of non-background pixels a screen-sized region must contain
 #: before the detector calls it the device canvas.
@@ -297,6 +306,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     #: report window 0 under a pointer that is inside it; the pointer guard falls
     #: back to the window rectangle for that case.
     pointer_top_level_fallback: bool = True
+    #: Measured on the native build: a plain XTEST tap does nothing and only the
+    #: keydown/keyup hold reaches the app, so every key press is held.
+    keyboard_hold: bool = True
     provisions_language: bool = True
 
     def __init__(
@@ -883,6 +895,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
         window = self._require_window()
         self._focus_window(window)
+        # Baseline for the leftover-window check: any window id that appears
+        # after a menu action and is still mapped afterwards is a menu that did
+        # not close, and a click at a canvas point could land on it instead of
+        # the simulator.
+        baseline = self._children_ids()
         evidence: List[str] = []
         for selection in connection_menu_selections(mode):
             keys = menu_key_plan(selection)
@@ -900,6 +917,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
             evidence.append(detail)
             self._record(f"connection menu: {detail}")
+
+        restored = self._restore_input_after_menu(window, baseline)
+        canary = self._prove_input_after_menu(window)
+        evidence.extend([restored, canary])
         summary = "; ".join(evidence)
         self._record(
             f"connection mode -> {mode}: {summary}. The simulator state is not "
@@ -907,6 +928,124 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             f"{CONNECTION_TRACE_MODES[mode]} or the step fails."
         )
         return summary
+
+    # -- input after the simulator's own menu ------------------------------
+    @staticmethod
+    def _menu_windows(baseline: Sequence[int], current: Sequence[int]) -> List[int]:
+        """Window ids that appeared after ``baseline`` and are still mapped.
+
+        The simulator's menu popups are ordinary X windows on this build, so a
+        menu that did not close is visible as an id that was not there before
+        the action and is still there after it.
+        """
+        return sorted(set(current) - set(baseline))
+
+    def _restore_input_after_menu(self, window: str, baseline: Sequence[int]) -> str:
+        """Close a leftover menu and re-establish focus, or fail.
+
+        Measured on the VM: a press placed after the menu sequence produced no
+        pixel change and no app event, while the same press works before it,
+        which is what a menu window still covering the click point looks like.
+        The check is explicit rather than a sleep: every leftover is closed with
+        ``Escape`` and re-checked, and focus is verified to be back on the
+        simulator window before anything else happens.
+        """
+        leftovers = self._menu_windows(baseline, self._children_ids())
+        attempts = 0
+        while leftovers and attempts < MENU_CLOSE_ATTEMPTS:
+            attempts += 1
+            self._record(
+                f"the menu left {len(leftovers)} window(s) mapped: {leftovers}; "
+                f"sending Escape ({attempts}/{MENU_CLOSE_ATTEMPTS})"
+            )
+            self._run(xdotool_key_command("Escape", 1), action="close the menu")
+            deadline = time.monotonic() + MENU_CLOSE_TIMEOUT_S
+            while time.monotonic() < deadline:
+                leftovers = self._menu_windows(baseline, self._children_ids())
+                if not leftovers:
+                    break
+                time.sleep(0.1)
+        if leftovers:
+            raise DriverError(
+                "the simulator's menu did not close: window(s) "
+                f"{leftovers} are still mapped after {attempts} Escape(s).\n"
+                "A click aimed at the device canvas can land on one of them "
+                "instead of the simulator, which produces no app event at all, "
+                "so any later press would be unprovable. logs/driver.log records "
+                "each Escape and the window list after it."
+            )
+
+        self._focus_window(window)
+        focus = self._window_focus()
+        if focus != str(window):
+            # One more explicit attempt, then fail rather than press blind; a
+            # key goes to whatever holds focus, so this must be proven.
+            self._focus_window(window)
+            focus = self._window_focus()
+        if focus != str(window):
+            raise DriverError(
+                "the simulator window does not hold the X input focus after the "
+                f"menu sequence (focus reports {focus!r}, expected {window}).\n"
+                "Keys would go to whatever holds focus, which looks exactly like "
+                "a simulator that ignores input. Check for a leftover menu or a "
+                "popup from another client on this display."
+            )
+        return (
+            f"menu closed ({attempts} Escape(s)) and focus restored to window "
+            f"{window}"
+        )
+
+    def _prove_input_after_menu(self, window: str) -> str:
+        """Show that the app still takes input, then leave the menu where it was.
+
+        A keyboard canary is the cheapest proof: ``DOWN`` moves the highlight,
+        which the app reports as ``E2E:FOCUS`` (and as a repaint), so evidence
+        distinguishes "input restored" from "the app is not accepting input".
+        ``UP`` follows immediately so the highlight returns to the row the
+        scenario was on; both presses are required to show an effect, so a
+        lost first key cannot silently shift the scenario onto another row.
+
+        This is deliberately not a wait, and it does not treat a menu action as
+        proof of anything: if the app reacts to neither press, no later press
+        in the scenario could be trusted either, so the failure belongs here
+        with both hypotheses named.
+        """
+        evidence: List[str] = []
+        for direction, _ in ((Button.DOWN, "down"), (Button.UP, "up")):
+            mark = len(self.events())
+            self.press(direction, 1)
+            deadline = time.monotonic() + INPUT_CANARY_TIMEOUT_S
+            found = None
+            while time.monotonic() < deadline:
+                parsed = parse_lines(list(self.events())[mark:])
+                found = next(
+                    (
+                        event
+                        for event in parsed
+                        if event.event in ("INPUT", "FOCUS", "SELECT", "COMMAND")
+                    ),
+                    None,
+                )
+                if found is not None:
+                    break
+                time.sleep(0.2)
+            if found is None:
+                raise DriverError(
+                    f"the app did not accept input after the simulator's menu: the "
+                    f"canary {direction.value} press produced no INPUT/FOCUS/SELECT/\n"
+                    "COMMAND event within "
+                    f"{INPUT_CANARY_TIMEOUT_S:.0f}s, so any later press in this "
+                    "scenario would be unprovable.\n"
+                    "Two causes are possible and both are recorded in "
+                    "logs/driver.log: the menu left a window over the canvas, or "
+                    "the app is not accepting input (a paused app answers nothing, "
+                    "and AppLifecycle.isActive() gates its toasts in the same way).\n"
+                    f"focus reports {self._window_focus()!r}, window {window}; "
+                    f"leftover menu window(s): "
+                    f"{self._menu_windows([], self._children_ids()) or 'none'}"
+                )
+            evidence.append(f"{direction.value}: {found.describe()}")
+        return "input restored (" + ", ".join(evidence) + ")"
 
     # -- simulator runtime log --------------------------------------------
     def _collect_ciq_log(self) -> None:

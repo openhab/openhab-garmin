@@ -298,6 +298,20 @@ with "does not look like a Connect IQ SDK".
 reach an openHAB whose models were rejected; `setup` and `verify-fixtures` expose
 it for a manual check and for CI.
 
+**Recreating the runner or restarting the stack does not reload openHAB's
+models.** The `openhab-stable-init` one-shot stagers the fixtures into the conf
+volume, and openHAB only picks them up when it starts after that. After
+`docker compose up --force-recreate runner` or a restart of the stack, re-run the
+init and restart openHAB before running anything, or the run fails the fixture
+guard with `N sitemap(s)` missing, or with only the newest sitemap listed —
+which reads like a scenario or fixture bug:
+
+```bash
+docker compose up -d openhab-stable-init
+docker compose restart openhab-stable
+python -m e2e verify-fixtures       # green before any scenario
+```
+
 ### Switching openHAB profiles
 
 To move the stack to the dev profile, from `tests/compose`:
@@ -557,7 +571,7 @@ scheduled in CI; only its pure logic is covered by
 | extended | `offline-mode` | protocol | offline mode sends nothing |
 | extended | `connection-ble-wifi` | protocol | BLE → Wi-Fi → BLE mid-run, proven by new `E2E:CONNECTION` lines; no polling in Wi-Fi, resumed over BLE (`--driver native` only) |
 | extended | `connection-ble-offline` | protocol | BLE → offline → BLE mid-run, the cached sitemap survives, the offline command is refused (`SELECT;result=offline`, `TOAST;id=UI:03`) and sends nothing (`--driver native` only) |
-| extended | `connection-wifi-offline` | protocol | Wi-Fi → offline mid-run. **Unverified (#428)**: the app has no WIFI_CONNECTED → OFFLINE transition, so the scenario fails and is not read as coverage of that direction (`--driver native` only) |
+| extended | `connection-wifi-offline` | protocol | Wi-Fi → offline mid-run. **Unverified (#441)**: the app has no WIFI_CONNECTED → OFFLINE transition, so the scenario fails and is not read as coverage of that direction (`--driver native` only) |
 | extended | `localisation-sitemap` | ui | homepage, control labels and connection indicator in all six languages |
 | extended | `localisation-settings-menu` | ui | every settings entry, including the two-line Wi-Fi item, in all six languages |
 | extended | `localisation-glyphs` | ui | accented strings on normal screens, captured for glyph review |

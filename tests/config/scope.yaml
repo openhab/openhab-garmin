@@ -343,8 +343,8 @@ waivers:
       all: after the app is in WIFI_CONNECTED nothing moves it to OFFLINE
       (updateStateAndUi is private, a poll never re-checks Wi-Fi, and
       hadSuccessfulConnectionWithinLimit() is never called), so
-      connection-wifi-offline is left unverified with that finding rather than
-      weakened. Verify the captures on the VM.
+      connection-wifi-offline is left unverified with that finding (#441)
+      rather than weakened. Verify the captures on the VM.
 
   # ---- Settings
   - id: settings.every-setting

@@ -1,6 +1,6 @@
 # Extended: Wi-Fi -> Offline while the app runs.
 #
-# UNVERIFIED (#428, app finding). This scenario cannot pass against the current
+# UNVERIFIED (#441, app finding). This scenario cannot pass against the current
 # app, and the steps are left as written so the failure stays visible.
 #
 # `ConnectionManager` has no path from WIFI_CONNECTED to OFFLINE:
@@ -52,7 +52,7 @@ timeout_s: 600
 
 manual_checks:
   - >-
-    UNVERIFIED (#428): the app has no WIFI_CONNECTED -> OFFLINE transition, so
+    UNVERIFIED (#441): the app has no WIFI_CONNECTED -> OFFLINE transition, so
     this scenario fails at `connection offline` and must not be read as coverage
     of that direction. See the header for the code paths that establish it.
   - >-

@@ -164,6 +164,111 @@ def test_the_pointer_fallback_is_native_only(tmp_path: Path) -> None:
     assert WineSimulatorDriver.pointer_top_level_fallback is False
 
 
+def test_keys_are_held_on_native_and_tapped_on_wine(tmp_path: Path) -> None:
+    """A plain XTEST tap is not delivered to this window; the hold is."""
+    from e2e.sim.wine import WineSimulatorDriver
+
+    assert NativeSimulatorDriver.keyboard_hold is True
+    assert WineSimulatorDriver.keyboard_hold is False
+
+
+def test_a_leftover_menu_window_is_reported(tmp_path: Path) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    assert driver._menu_windows([1, 2], [1, 2, 9, 10]) == [9, 10]
+    assert driver._menu_windows([1, 2, 3], [1, 2]) == []
+
+
+def test_a_menu_that_will_not_close_fails_instead_of_pressing_blind(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A leftover popup is what makes a verified click produce nothing."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._children_ids = lambda: [1, 99]  # 99 is a menu that never closes
+    monkeypatch.setattr(driver, "_run", lambda *a, **k: None)
+
+    with pytest.raises(DriverError) as error:
+        driver._restore_input_after_menu("2097164", [1])
+
+    message = str(error.value)
+    assert "did not close" in message
+    assert "99" in message
+    assert "no app event" in message
+
+
+def test_focus_must_be_back_on_the_simulator_window(tmp_path: Path, monkeypatch) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._children_ids = lambda: [1]
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "0")
+
+    with pytest.raises(DriverError) as error:
+        driver._restore_input_after_menu("2097164", [1])
+
+    assert "does not hold the X input focus" in str(error.value)
+    assert "2097164" in str(error.value)
+
+
+def test_restoring_input_reports_what_it_did(tmp_path: Path, monkeypatch) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    closed = []
+    state = {"children": [1, 99]}
+
+    def close_menu(*args, **kwargs):  # noqa: ANN001
+        closed.append(args[0])
+        state["children"] = [1]
+
+    driver._children_ids = lambda: state["children"]
+    monkeypatch.setattr(driver, "_run", close_menu)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+
+    evidence = driver._restore_input_after_menu("2097164", [1])
+
+    assert closed, "an Escape was sent to close the menu"
+    assert "menu closed" in evidence
+    assert "focus restored" in evidence
+
+
+def test_the_canary_fails_when_the_app_accepts_no_input(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """No event for DOWN or UP means every later press would be unprovable."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(driver, "events", lambda: [])
+    monkeypatch.setattr(driver, "_children_ids", lambda: [1])
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.INPUT_CANARY_TIMEOUT_S", 0.05)
+
+    with pytest.raises(DriverError) as error:
+        driver._prove_input_after_menu("2097164")
+
+    message = str(error.value)
+    assert "did not accept input" in message
+    assert "paused app answers nothing" in message
+
+
+def test_the_canary_passes_when_the_highlight_moves(tmp_path: Path, monkeypatch) -> None:
+    driver = create_driver("native", layout=_layout(tmp_path))
+    lines = []
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        lines.append(
+            f"E2E:FOCUS;view=HomepageMenu;depth=1;index=1;kind=Frame;"
+            f"label=Text;source=platform"
+        )
+
+    monkeypatch.setattr(driver, "press", press)
+    monkeypatch.setattr(driver, "events", lambda: list(lines))
+
+    evidence = driver._prove_input_after_menu("2097164")
+
+    assert "input restored" in evidence
+    assert "FOCUS" in evidence
+    # DOWN and UP both ran, so the highlight returns to where it started.
+    assert evidence.count("FOCUS") == 2
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the X bit is not meaningful on Windows")
 def test_the_simulator_is_made_executable_in_place(tmp_path: Path, monkeypatch) -> None:
     """Never copy the binary: its resources are resolved relative to it.

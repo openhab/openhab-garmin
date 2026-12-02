@@ -98,6 +98,12 @@ class SimulatorDriver(abc.ABC):
     #: point outside it.
     pointer_top_level_fallback: ClassVar[bool] = False
 
+    #: True when a plain XTEST key tap is not delivered to the window and the
+    #: key must be held (``keydown``, a short pause, ``keyup``). Measured on the
+    #: native build: only the held variant opened the app, so every key path
+    #: holds instead of tapping.
+    keyboard_hold: ClassVar[bool] = False
+
     def set_connection_mode(self, mode: str, *, timeout_s: float = 0.0) -> str:
         """Put the simulator into the state app ``mode`` expects, under the app.
 

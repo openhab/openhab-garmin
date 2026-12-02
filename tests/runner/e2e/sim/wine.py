@@ -2855,7 +2855,14 @@ class WineSimulatorDriver(SimulatorDriver):
         if proven:
             # The guest proved the simulator honours these keys, and they need
             # no coordinates; the declared hit area is the alternative path.
-            self._send_keys(window, button, proven, count, "proven keyboard binding")
+            self._send_keys(
+                window,
+                button,
+                proven,
+                count,
+                "proven keyboard binding",
+                hold=self.keyboard_hold,
+            )
             return
 
         declared = self._definition.key_for(button)
@@ -2869,7 +2876,14 @@ class WineSimulatorDriver(SimulatorDriver):
                 f"no proven keysym, no declared hit area and no key binding for "
                 f"{button.value}; set {ENV_KEY_PREFIX}{button.value}=<keysym>"
             )
-        self._send_keys(window, button, keysym, count, "no proven binding or hit area")
+        self._send_keys(
+            window,
+            button,
+            keysym,
+            count,
+            "no proven binding or hit area",
+            hold=self.keyboard_hold,
+        )
 
     def _send_keys(
         self,
