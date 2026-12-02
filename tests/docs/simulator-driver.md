@@ -1441,6 +1441,34 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
+### Which window receives the click: an explicit target
+
+Measured at `bbe48c6`: the pointer resolves to the content child, and `xdotool click`
+delivers to whatever is under the pointer. The activation switches all failed
+identically, so the event's **target** is the last variable, and
+`E2E_NATIVE_CLICK_WINDOW` makes it a decision:
+
+| Value | Behaviour |
+| --- | --- |
+| empty / `absolute` | the existing path: absolute move, X delivers to the window under the pointer |
+| `top` | `xdotool mousemove --window 2097164 21 336 click 1` - the top level |
+| `child` | the same with the measured content child (`4194566`) |
+
+Each click logs its choice, both coordinates and what the pointer then reports:
+
+```text
+click target: window 4194566 (content child) at window (21,336); screen (401,579);
+getmouselocation reports window 4194566 at (401,579)
+```
+
+One caveat on the older comparison: at `5ddfe24` the log line said
+`window (401,579)` but that path then added the window origin **again** in
+`_absolute` (the double offset fixed later), so the move actually went to `(781,822)` -
+inside the window's rectangle, on the watch face rather than the button. That head's
+mouse press therefore never landed on `(401,579)` at all, which is why the launch there
+was carried by the keyboard variants. The `top`/`child` runs are the first that put the
+click on the intended point _and_ choose the window, with one variable between them.
+
 ### Which window receives input: two switches instead of a theory
 
 Measured at `bbe48c6`: nine launch retries, keyboard and mouse, correct coordinates in

@@ -174,6 +174,16 @@ ENV_NATIVE_NO_WM = "E2E_NATIVE_NO_WM"
 #: `446x607` top level, and it is the window the pointer actually resolves to.
 ENV_NATIVE_ACTIVATE_CHILD = "E2E_NATIVE_ACTIVATE_CHILD"
 
+#: Measurement switch: which window receives the click. ``""`` (or ``absolute``) keeps
+#: the absolute move, where X delivers the event to whatever window is under the
+#: pointer; ``top`` and ``child`` move **and click** through
+#: ``xdotool mousemove --window <id> ... click 1`` so the target is explicit.
+#:
+#: Measured at `bbe48c6`: the pointer resolves to the content child (`4194566`) while
+#: the launch worked earlier, so "which window the event reaches" is the last variable
+#: that has not been isolated. One run per value answers it.
+ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
+
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
 #: pixel of the strip and require this fraction of the samples to have changed
 #: between the capture before the key and the one after. Absolute tests are wrong in
@@ -1184,23 +1194,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
         return parse_active_window(completed.stdout or "")
 
-    def _activation_target(self, window: str) -> str:
-        """Which window to activate: the top level, or its content child.
+    def _input_child(self, window: str) -> str:
+        """The viewable child that covers the canvas, or ``window`` if none.
 
-        Measured at `825c33b`: the simulator's content child is `448x609 at +378+241`
-        around a `446x607` top level, and it is the window the pointer resolves to and
-        that receives input. ``E2E_NATIVE_ACTIVATE_CHILD=1`` activates that child
-        instead, so the same head can be measured both ways.
+        Measured at `825c33b`: the content child is `448x609 at +378+241` around the
+        `446x607` top level, and it is the window the pointer resolves to. Used by
+        the activation and click-target switches, never assumed.
         """
-        if os.environ.get(ENV_NATIVE_ACTIVATE_CHILD, "").strip() in ("", "0"):
-            return window
-        best: Optional[Tuple[int, str]] = None
         rect = self._detected_screen_rect
         if rect is None:
             return window
         centre_x = rect.x + rect.width // 2
         centre_y = rect.y + rect.height // 2
+        best: Optional[Tuple[int, str]] = None
         for candidate in self._viewable_children():
+            if str(candidate) == str(window):
+                continue
             stats = self._map_state(candidate)
             geometry = parse_window_stats(stats) if stats else None
             if geometry is None:
@@ -1218,7 +1227,58 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             area = geometry.get("width", 0) * geometry.get("height", 0)
             if best is None or area > best[0]:
                 best = (area, str(candidate))
-        if best is None:
+        return best[1] if best is not None else window
+
+    def _click_at(self, window: str, x: int, y: int, *, action: str) -> None:
+        """Click a point, optionally on an explicitly chosen window.
+
+        ``E2E_NATIVE_CLICK_WINDOW=top|child`` moves and clicks through
+        ``xdotool mousemove --window <id> <wx> <wy> click 1``, so the event's target is
+        a decision rather than whatever the pointer happens to be over - which is the
+        one variable the earlier runs could not isolate.
+        """
+        choice = os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
+        if choice in ("", "absolute"):
+            return super()._click_at(window, x, y, action=action)
+        if choice not in ("top", "child"):
+            raise DriverError(
+                f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child, "
+                "absolute or empty"
+            )
+        geometry = self._geometry(window)
+        target = str(window) if choice == "top" else self._input_child(window)
+        window_x = x - geometry.get("x", 0)
+        window_y = y - geometry.get("y", 0)
+        command = [
+            "xdotool",
+            "mousemove",
+            "--window",
+            target,
+            str(window_x),
+            str(window_y),
+            "click",
+            "1",
+        ]
+        self._run(command, check=True, action=f"{action} (click window {target})")
+        location = self._mouse_location()
+        kind = "content child" if target != str(window) else "top level"
+        detail = (
+            f"click target: window {target} ({kind}) at window "
+            f"({window_x},{window_y}); screen ({x},{y})"
+        )
+        if location is not None:
+            detail += (
+                f"; getmouselocation reports window {location['window']} at "
+                f"({location['x']},{location['y']})"
+            )
+        self._record(detail)
+
+    def _activation_target(self, window: str) -> str:
+        """Which window to activate: the top level, or its content child."""
+        if os.environ.get(ENV_NATIVE_ACTIVATE_CHILD, "").strip() in ("", "0"):
+            return window
+        child = self._input_child(window)
+        if child == str(window):
             self._record(
                 f"{ENV_NATIVE_ACTIVATE_CHILD} is set but no viewable child covers the "
                 f"canvas; activating the top level {window} instead"
@@ -1226,9 +1286,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             return window
         self._record(
             f"{ENV_NATIVE_ACTIVATE_CHILD} is set: activating content child "
-            f"{best[1]} instead of the top level {window}"
+            f"{child} instead of the top level {window}"
         )
-        return best[1]
+        return child
 
     def _focus_window(self, window: str) -> None:
         """Focus ``window``, activating it when a window manager can do that.
