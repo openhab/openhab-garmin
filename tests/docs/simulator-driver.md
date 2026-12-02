@@ -1413,8 +1413,70 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
-### A NameError in a failure message is a launch-path bug
+### The leak guard must know the simulator's own windows
 
+Measured at `17d4fec`: the clean-state guard failed **step 0 of every scenario**.
+
+```text
+FAILED step 0 (launch): DriverError: a menu was already open at simulator start:
+  window(s) [4194318, 4194412, 4194566] are viewable after 3 Escape(s)
+```
+
+Those three ids are sequential and appear before the app is pushed: they are the
+GTK simulator's own auxiliary children, not popups, and `Escape` cannot close them
+because they are not menus. The driver therefore snapshots the **permanent**
+viewable children at readiness, before it has opened a menu, logs
+`simulator windows: 3 permanent viewable child(ren) [4194318, 4194412, 4194566]
+(excluded from the menu leak check)` once, and excludes them from every later
+check - so a real leak next to them is still caught.
+
+A guard that blocks every scenario is worse than the leak it was added for, and
+its test is built from the measured baseline (`4 child window(s), 3 viewable,
+sequential ids`), not from a synthetic empty one.
+
+### One frame for a press, including the launch sequence
+
+Measured at `17d4fec`, during the **launch** sequence:
+
+```text
+warning: launch retry 2 failed: the declared DOWN via nextPage at 21,336 44x69 maps to
+         screen (43,370), outside the window at +380+243 446x607
+```
+
+`(43,370)` is window-relative and plainly inside a 446x607 window, but the check
+compared it against the window's _screen_ rectangle. The launch sequence presses
+declared hit areas **before** `_detect_screen_rect` runs, so the mapper fell back
+to the device definition's own space: window coordinates. The previous revision
+compared absolute against size; this one compared relative against the screen
+rectangle - the same class of bug, the opposite direction.
+
+`_prepare_press_frame()` now guarantees the frame before the mapper is asked: with
+no canvas yet it derives a provisional one from `display.location` **plus the fresh
+window origin**, so the mapper always produces screen coordinates and the absolute
+click is right even under a WM that placed the window at `+380+243`. The validation
+then compares screen against the window's screen rectangle, and prints both frames
+derived once:
+
+```text
+press point: device (21,336) -> window (43,370) -> screen (423,613); window 446x607
+at +380+243, canvas 260x260 at +457+378 (+77+135 in the window)
+```
+
+The test uses exactly those numbers and requires the point to be **inside**.
+
+### A static undefined-name check, because one reached the main input path
+
+`42ff821` died at launch in every scenario with `unexpected NameError: name
+'ENV_KEY_PREFIX' is not defined` - a name used in a press-refusal message and never
+imported, reachable only when that message is built, which 1036 passing tests never
+did. `pyflakes` is now a pinned test dependency and
+`tests/test_undefined_names.py` fails on **undefined names only** (unused imports
+remain a style question the project has not made a rule). It immediately found two
+older ones, both fixed here: `RUNNABLE_LANGUAGES` in the `coverage --json` path
+(a latent `NameError` in a command the docs advertise) and a string annotation for
+`Scenario` in `settings.py`, which now has a `TYPE_CHECKING` import.
+
+### A NameError in a failure message is a launch-path bug
 Measured at `42ff821`: every native scenario died at launch with
 
 ```text

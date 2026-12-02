@@ -525,7 +525,8 @@ def report_document(report: CoverageReport) -> Mapping[str, object]:
                         "tier": scenario.tier,
                         "device": scenario.device,
                         "language": scenario.language,
-                        "runnable": scenario.language in RUNNABLE_LANGUAGES,
+                        "runnable": scenario.language
+                        not in set(blocked_languages([scenario.language])),
                     }
                     for scenario in entry.scenarios
                 ],

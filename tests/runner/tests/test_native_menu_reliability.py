@@ -604,8 +604,10 @@ def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> No
         driver._click_declared_key("2097164", key, 1)
 
     message = str(error.value)
-    assert "inside the window at +380+243 446x607" in message
-    assert "outside the canvas at +457+378 260x260" in message
+    assert "outside the canvas" in message
+    assert "press point: device (356,145) -> window (377,270) -> screen (757,513)" in message
+    assert "window 446x607 at +380+243" in message
+    assert "canvas 260x260 at +457+378 (+77+135 in the window)" in message
     assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
 
 
@@ -649,6 +651,114 @@ def test_a_point_inside_the_canvas_passes_the_frame_check(tmp_path: Path) -> Non
     )
 
     driver._validate_press_point("2097164", geometry, 500, 420, key)
+
+
+def test_the_simulators_own_children_are_not_leaked_popups(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `17d4fec`: the guard blocked step 0 of every scenario.
+
+    The GTK build keeps three viewable auxiliary children of its own, present
+    before the app is pushed and impossible to close with `Escape`, so they were
+    reported as `a menu was already open at simulator start`. The snapshot taken at
+    readiness is excluded from every later leak check.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._children_ids = lambda: [1, 4194318, 4194412, 4194566]
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            window = int(command[2])
+            state = VIEWABLE if window in (4194318, 4194412, 4194566) else ""
+            return _Completed(0, state)
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+
+    line = driver._record_permanent_windows()
+    assert "3 permanent viewable child(ren) [4194318, 4194412, 4194566]" in line
+    assert driver._all_viewable_popups() == []
+
+    # And the clean-state guard passes instead of failing the launch.
+    clean = driver._ensure_clean_menu_state("1", where="simulator start")
+    assert "0 viewable" in clean
+    assert "menu baseline (simulator start): 4 child window(s), 0 viewable" in clean
+
+
+def test_a_real_popup_next_to_the_permanent_windows_is_still_caught(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The exclusion must not blind the guard to an actual leak."""
+    driver = _popup_driver(tmp_path, monkeypatch, closable=True)
+    driver._permanent_windows = [77]
+    driver._children_ids = lambda: [1, 77, 78, 79]
+
+    assert driver._all_viewable_popups() == [78, 79]
+
+
+def test_a_launch_press_uses_the_declared_display_in_the_screen_frame(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `17d4fec`: `DOWN` mapped to screen (43,370), inside the window.
+
+    Before the canvas is measured the mapper fell back to the device's own space,
+    which is window coordinates; under a WM at `+380+243` the press then looked
+    outside the window. The provisional canvas puts the frame in screen
+    coordinates, and the point is inside.
+    """
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    display = ScreenRect(x=21, y=336, width=260, height=260)
+    driver._definition = type("Definition", (), {"display": display})()
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+    geometry = {"x": 380, "y": 243, "width": 446, "height": 607}
+
+    driver._prepare_press_frame("2097164", geometry)
+
+    assert driver._detected_screen_rect is not None
+    assert (
+        driver._detected_screen_rect.x,
+        driver._detected_screen_rect.y,
+    ) == (401, 579), "declared display.location plus the fresh window origin"
+    assert driver._canvas_offset == (21, 336)
+
+    # The declared hit area now maps inside the canvas, in screen coordinates.
+    key = SimulatorKey(
+        button=Button.DOWN, location=display, source="nextPage"
+    )
+    driver._mapper = lambda: type(
+        "Mapper",
+        (),
+        {"point": lambda self, location: (423, 613), "source": "test"},
+    )()
+    driver._validate_press_point("2097164", geometry, 423, 613, key)
+
+
+def test_a_launch_press_outside_every_frame_still_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The looser provisional frame must not accept a genuinely bad point."""
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._definition = type("Definition", (), {"display": ScreenRect(21, 336, 260, 260)})()
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+    geometry = {"x": 380, "y": 243, "width": 446, "height": 607}
+    driver._prepare_press_frame("2097164", geometry)
+    key = SimulatorKey(button=Button.DOWN, location=ScreenRect(21, 336, 44, 69), source="nextPage")
+
+    with pytest.raises(DriverError) as error:
+        driver._validate_press_point("2097164", geometry, 43, 370, key)
+
+    message = str(error.value)
+    assert "outside the window at +380+243 446x607" in message
+    assert "window (43,370) -> screen (43,370)" not in message
 
 
 def test_a_pinned_canvas_skips_every_capture(tmp_path: Path, monkeypatch) -> None:

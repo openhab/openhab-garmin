@@ -421,6 +421,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: driver can activate a window or only focus it.
         self._wm_checked = False
         self._wm_name = ""
+        #: The simulator's own viewable children, snapshotted at readiness. They
+        #: are not popups and `Escape` cannot close them, so they must never be
+        #: treated as a leak (measured at `17d4fec`: three of them, present before
+        #: the app was pushed).
+        self._permanent_windows: Optional[List[int]] = None
 
     # -- capability probe --------------------------------------------------
     @classmethod
@@ -624,12 +629,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         super().wait_ready(timeout_s)
         self._detect_screen_rect()
-        # Start clean, and say so: a popup left over from a previous run in the
-        # same display makes the first menu action of this scenario look like an
-        # app failure, so the state is verified rather than assumed.
-        self._ensure_clean_menu_state(
-            self._require_window(), where="simulator start"
-        )
+        # The simulator's own children are snapshotted before this driver opens a
+        # menu, then the state is verified: a popup left over from an earlier run in
+        # the same display makes the first menu action of this scenario look like an
+        # app failure, so it is cleaned rather than assumed.
+        self._record_permanent_windows()
+        self._ensure_clean_menu_state(self._require_window(), where="simulator start")
 
     def _launch_plans(self, device):  # type: ignore[no-untyped-def]
         """Try the keydown/keyup hold first on native.
@@ -1499,24 +1504,45 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
 
     def _prepare_press_frame(self, window: str, geometry: dict) -> None:
-        """Re-anchor the canvas to the window's **current** origin.
+        """Put the press path in one frame: **screen coordinates**.
 
-        The detected canvas is stored in screen coordinates, and a window manager
-        may place the window at a non-zero origin or move it. Measured at
-        `2e1e52e`: openbox put the window at `+380+243`, the canvas was detected
-        at `+77+135` in it, the mapper correctly produced screen coordinates, and
-        the bounds check compared those against the window *size* - so a valid
-        click was rejected as `(757,513) outside the 446x607 window`.
+        The mapper produces screen coordinates once a canvas is known, and the
+        click moves the absolute pointer, so screen is the frame both use. Two
+        things are needed at the boundary, before every press:
 
-        The canvas is therefore kept window-relative (``_canvas_offset``) and
-        rebuilt from a **fresh** origin before every press, so a stale origin
-        cannot offset the click and the validation frame is the click frame.
+        * with no canvas yet - the launch sequence presses declared hit areas
+          before ``_detect_screen_rect`` has run - the mapper would otherwise fall
+          back to the device definition's own space, which is *window*
+          coordinates. Under a window manager at `+380+243` that click lands
+          outside the device: measured at `17d4fec` as
+          `DOWN ... maps to screen (43,370), outside the window at +380+243`.
+          A provisional canvas is derived from ``display.location`` plus the
+          fresh origin, so the frame is screen either way.
+        * with a canvas, it is re-anchored to the fresh origin, so a window that
+          the WM placed or moved cannot leave a stale offset behind.
         """
+        origin = (geometry.get("x", 0), geometry.get("y", 0))
         rect = self._detected_screen_rect
+        display = getattr(self._definition, "display", None)
+        if rect is None and display is not None:
+            rect = ScreenRect(
+                x=origin[0] + display.x,
+                y=origin[1] + display.y,
+                width=display.width,
+                height=display.height,
+            )
+            self._detected_screen_rect = rect
+            self._canvas_offset = (display.x, display.y)
+            self._record(
+                "no canvas measured yet; pressing against the declared "
+                f"display.location +{display.x}+{display.y} in the window "
+                f"(window origin +{origin[0]}+{origin[1]}) so the press frame is "
+                f"screen coordinates: {rect.width}x{rect.height} at +{rect.x}+{rect.y}"
+            )
+            return
         offset = self._canvas_offset
         if rect is None or offset is None:
             return
-        origin = (geometry.get("x", 0), geometry.get("y", 0))
         anchor = ScreenRect(
             x=origin[0] + offset[0],
             y=origin[1] + offset[1],
@@ -1534,15 +1560,29 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _validate_press_point(
         self, window: str, geometry: dict, x: int, y: int, key  # noqa: ANN001
     ) -> None:
-        """Check the point against the window's screen rectangle, then the canvas.
+        """Check a press point in screen coordinates, and say what the frames are.
 
-        One frame: the mapper produces screen coordinates, so the window is
-        compared as its screen rectangle (fresh origin from the same geometry the
-        click uses). A point inside the window but outside the canvas is a canvas
-        problem, and says so.
+        One frame: the mapper produces screen coordinates (``_prepare_press_frame``
+        guarantees it), the pointer is moved absolutely, and the window is compared
+        as its **screen rectangle**. The window-relative point is derived only for
+        the log line, so a reader sees
+        ``device (21,336) -> window (43,370) -> screen (423,613)`` and can tell
+        which frame was compared to which.
         """
         origin = (geometry.get("x", 0), geometry.get("y", 0))
         width, height = geometry.get("width", 0), geometry.get("height", 0)
+        device = key.location
+        frames = (
+            f"press point: device ({device.x},{device.y}) -> window "
+            f"({x - origin[0]},{y - origin[1]}) -> screen ({x},{y}); window "
+            f"{width}x{height} at +{origin[0]}+{origin[1]}"
+        )
+        rect = self._detected_screen_rect
+        if rect is not None:
+            frames += (
+                f", canvas {rect.width}x{rect.height} at +{rect.x}+{rect.y} "
+                f"(+{rect.x - origin[0]}+{rect.y - origin[1]} in the window)"
+            )
         inside_window = (
             origin[0] <= x < origin[0] + width and origin[1] <= y < origin[1] + height
         )
@@ -1550,22 +1590,18 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             raise DriverError(
                 f"the declared {key.describe()} maps to screen ({x},{y}), outside "
                 f"the window at +{origin[0]}+{origin[1]} {width}x{height}.\n"
+                f"{frames}\n"
                 + self._screen_rect_hint()
-                + "The window origin is read fresh before every press, so this is "
-                "not a stale offset: the canvas or the device coordinates disagree "
-                "with the window.\n"
-                f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height from a screenshot, "
+                + f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height from a screenshot, "
                 f"or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
             )
-        rect = self._detected_screen_rect
         if rect is not None and not (
             rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height
         ):
             raise DriverError(
                 f"the declared {key.describe()} maps to screen ({x},{y}), which is "
-                f"inside the window at +{origin[0]}+{origin[1]} {width}x{height} "
-                f"but outside the canvas at +{rect.x}+{rect.y} "
-                f"{rect.width}x{rect.height}.\n"
+                f"inside the window but outside the canvas.\n"
+                f"{frames}\n"
                 "A press outside the device screen cannot reach the app. Check "
                 "`canvas detection round` and `device canvas agreed on round` in "
                 f"logs/driver.log, or pin "
@@ -1584,8 +1620,8 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         return self._all_viewable_popups()
 
-    def _all_viewable_popups(self) -> List[int]:
-        """Every viewable child window that is not the simulator itself."""
+    def _viewable_children(self) -> List[int]:
+        """Every viewable child window, excluding the simulator's own window."""
         simulator = str(getattr(self, "_window", "") or "")
         found: List[int] = []
         for candidate in self._children_ids():
@@ -1594,6 +1630,36 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             if is_viewable(self._map_state(candidate)):
                 found.append(candidate)
         return found
+
+    def _record_permanent_windows(self) -> str:
+        """Snapshot the simulator's own viewable children, once per session.
+
+        Measured at `17d4fec`: the GTK build keeps **three** viewable auxiliary
+        children of its own (sequential ids, present before the app is pushed), so
+        a leak guard that treats every viewable non-simulator window as a popup
+        fails the launch of every scenario - `a menu was already open at simulator
+        start: window(s) [4194318, 4194412, 4194566] are viewable after 3
+        Escape(s)`, for windows `Escape` cannot close because they are not menus.
+
+        The snapshot is taken at readiness, before this driver has opened a menu,
+        and is excluded from every later leak check. It is logged once so the next
+        reader knows what is being excluded.
+        """
+        if self._permanent_windows is not None:
+            return ""
+        permanent = self._viewable_children()
+        self._permanent_windows = permanent
+        line = (
+            f"simulator windows: {len(permanent)} permanent viewable child(ren) "
+            f"{permanent or 'none'} (excluded from the menu leak check)"
+        )
+        self._record(line)
+        return line
+
+    def _all_viewable_popups(self) -> List[int]:
+        """Viewable non-simulator windows that are **not** the simulator's own."""
+        permanent = set(self._permanent_windows or [])
+        return [w for w in self._viewable_children() if w not in permanent]
 
     def _escape_until_no_viewable(self, window: str) -> Tuple[int, List[int]]:
         """Send ``Escape`` until nothing viewable is left; return tries and rest."""

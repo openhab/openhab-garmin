@@ -32,12 +32,15 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
 import yaml
 
 from .config import APP_SETTINGS_DIR, ConfigError
 from .network import NetworkError, load_network
+
+if TYPE_CHECKING:  # pragma: no cover - the annotation is a string (see above)
+    from .scenarios import Scenario
 
 #: Property id -> expected Python type, mirrored from
 #: ``resources/settings/settings.xml``. Update both together.
