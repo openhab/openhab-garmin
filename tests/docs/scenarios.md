@@ -530,6 +530,42 @@ failure counter. Two consequences:
 `regression/empty-response` and `regression/http-503-recovery` warm up first;
 `regression/malformed-json` does not, and says so at the top of the file.
 
+### Forcing the sitemap age
+
+The escalation rule is measured against the age of the last successful response,
+so a scenario that runs long enough can drift across the 10 s window on its own.
+Debug builds expose one narrow seam, and only inside `SitemapStore`:
+
+```yaml
+settings:
+  e2eSitemapAgeOffsetSeconds: -60   # seconds; may be negative
+```
+
+The value is added to the cached sitemap's age in `isSitemapFresh()` and
+`getSitemapAge()`. A negative offset forces the sitemap **fresh**; a positive
+offset forces it **stale**. This is not a global clock: `ConnectionManager`,
+`Logger` and every other `Time.now()` consumer are untouched, so a scenario
+cannot claim a connection state the device never had.
+
+The property is declared **only** in the harness-generated `settings.xml`
+override, never in the app's `resources/settings/settings.xml`: that file ships
+in release builds and would surface the setting in Garmin's app settings.
+`render_settings_xml` accepts it through an explicit allow-list
+(`HARNESS_ONLY_PROPERTIES`); an unlisted undeclared key is still rejected. The
+written override is checked for the requested value. It is deliberately not
+checked through `monkeyc`'s `-settings.json`, which mirrors the user-visible
+`<setting>` entries; this property has no `<setting>` by design. In a release
+build the offset counterpart returns zero, performs no property read and adds no
+offset arithmetic, and `build_prg(release=True)` scans the compiled PRG for both
+the property name and the `E2E:` trace prefix.
+
+`regression/http-503-recovery` sets `-60` to keep a warm sitemap fresh for the
+whole toast phase. `extended/escalation-window` sets `+60` to make the first
+failed poll critical; because the age is forced stale, that scenario does not
+observe the temporary phase at all. Forcing an age is **not** the same as
+observing one: neither scenario proves that real elapsed time produces the same
+classification, which is recorded in [coverage.md](coverage.md).
+
 ## Trace events
 
 The app emits, in debug builds only, one line per event:

@@ -209,6 +209,10 @@ work; it is not the delivery mechanism, and no settings file is needed.
    the PRG and **asserts** that `url_0` and `sitemap_0` equal the requested
    values. A mismatch, or a missing JSON, fails the build. This runs with no
    simulator, so a silent override regression cannot reach the guest.
+1. Harness-only debug properties have no `<setting>` entry by design, so
+   `monkeyc`'s settings JSON does not mirror them. They are asserted in the
+   generated `settings.xml` override instead, which is the file the compiler
+   reads.
 
 `--jungle` cannot carry the override (a supplied jungle is used verbatim and
 the harness must not edit it), so a run that needs settings uses the generated

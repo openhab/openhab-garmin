@@ -348,10 +348,11 @@ Cheap and high value, in order:
    failure is possible without touching production code.
 1. **`JsonComparer`**: the "identical response is skipped" rule (#355, #216). It
    is pure and currently only exercised end to end.
-1. **Sitemap freshness / escalation window**: `BaseConfig.STATE_EXPIRATION_TIME`
-   is consumed by `SitemapStore.isSitemapFresh()` from `Time.now()` with no
-   injection point. A tiny `isFresh( ageSeconds )` helper would make the 10 s
-   window testable; that is a production refactor and needs agreement.
+1. **Sitemap freshness / escalation window**: `SitemapAgeTests` pins the
+   debug-only age seam (`SitemapStore.applySitemapAgeOffset` /
+   `isAgeWithinExpiry`) with negative, zero and positive offsets. The seam is
+   `(:debug)` only and the release path adds no offset; the real clock, the
+   property read and the error classification stay in the E2E tier (see #439).
 1. **`SitemapStore.STORAGE_JSON_MAX_SIZE`**: the app's own 81,920-byte cache
    limit is compared against an estimate derived from `System.getSystemStats()`
    deltas during a real request, so it is not testable without a transport or a

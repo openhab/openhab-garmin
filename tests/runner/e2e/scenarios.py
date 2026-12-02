@@ -55,7 +55,7 @@ from shim.faults import ShimScriptError, parse_script
 from .assertions import DEFAULT_MAX_DIFF_RATIO
 from .config import SCENARIO_DIR, ConfigError, load_devices
 from .scope import find_unknown_ids, load_scope
-from .settings import KNOWN_PROPERTIES
+from .settings import ALL_PROPERTIES
 from .trace import EVENT_FIELDS, validate_match_fields
 
 TIERS = ("protocol", "ui")
@@ -844,11 +844,11 @@ def _parse_settings(raw: Any, where: str) -> Dict[str, Any]:
     mapping = _require_mapping(raw, where)
     if not mapping:
         raise ScenarioError(f"{where}: must not be empty")
-    unknown = sorted(set(mapping) - set(KNOWN_PROPERTIES))
+    unknown = sorted(set(mapping) - set(ALL_PROPERTIES))
     if unknown:
         raise ScenarioError(f"{where}: unknown application property/properties: {', '.join(unknown)}")
     for key, value in mapping.items():
-        expected = KNOWN_PROPERTIES[key]
+        expected = ALL_PROPERTIES[key]
         if expected is bool and not isinstance(value, bool):
             raise ScenarioError(f"{where}.{key}: expected a boolean, got {value!r}")
         if expected is int and (isinstance(value, bool) or not isinstance(value, int)):

@@ -59,11 +59,39 @@ from .jungle import (
     qualifier_error,
 )
 from .sdk import SdkLayout
-from .settings import AppSettings
+from .settings import HARNESS_ONLY_PROPERTIES, AppSettings
 
 
 class BuildError(RuntimeError):
     """Raised when ``monkeyc`` fails or is not usable."""
+
+
+#: Strings that must never appear in a release build. ``E2E:`` is the debug
+#: trace prefix, and ``e2eSitemapAgeOffsetSeconds`` would mean the debug-only
+#: sitemap-age seam survived into release. Debug builds contain both, which is
+#: why this is checked only when ``release`` is requested.
+RELEASE_FORBIDDEN_STRINGS: Tuple[str, ...] = (
+    "E2E:",
+    "e2eSitemapAgeOffsetSeconds",
+)
+
+
+def assert_release_prg_is_clean(prg: Path) -> None:
+    """Fail when a release PRG still carries debug-only text.
+
+    ``monkeyc --release`` removes ``(:debug)`` functions, so their string
+    literals must be gone too. Scanning the compiled binary observes what
+    actually ships; the annotations alone only state the intent.
+    """
+    data = Path(prg).read_bytes()
+    leaked = [
+        text for text in RELEASE_FORBIDDEN_STRINGS if text.encode("utf-8") in data
+    ]
+    if leaked:
+        raise BuildError(
+            f"{prg} is a release build but still contains debug-only text: "
+            f"{', '.join(leaked)}. Check the (:debug)/(:release) counterparts."
+        )
 
 
 #: Build profile names, printed by ``e2e build`` and at the top of a run.
@@ -253,7 +281,9 @@ def read_compiled_settings(path: Path) -> Dict[str, Any]:
                     values[str(key)] = value["defaultValue"]
                 elif isinstance(value, (Mapping, list)):
                     collect(value)
-                elif isinstance(key, str) and _PROPERTY_ID.match(key):
+                elif isinstance(key, str) and (
+                    _PROPERTY_ID.match(key) or key in HARNESS_ONLY_PROPERTIES
+                ):
                     values[key] = value
         elif isinstance(node, list):
             for item in node:
@@ -318,6 +348,11 @@ def verify_compiled_settings(
             problems.append(
                 f"{name}: compiled {values[name]!r} but the build requested {requested!r}"
             )
+    # Harness-only properties are deliberately not checked here. monkeyc's
+    # settings JSON mirrors the settings UI, and these properties have no
+    # <setting> entry (adding one would expose them in Garmin's app settings).
+    # The generated override is verified when it is written instead; the
+    # runtime value is exercised by the scenario that sets it.
     if problems:
         raise BuildError(
             "the compiled app properties do not match the build settings:\n  "
@@ -663,6 +698,8 @@ def build_prg(
         raise BuildError(
             f"monkeyc reported success but {output} does not exist:\n{output_text.strip()}"
         )
+    if release:
+        assert_release_prg_is_clean(output)
 
     settings_json: Optional[Path] = None
     settings_values: Dict[str, Any] = {}

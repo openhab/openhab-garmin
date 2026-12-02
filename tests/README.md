@@ -537,7 +537,7 @@ scheduled in CI; only its pure logic is covered by
 | regression | `critical-error-recovery` | protocol | HTTP 404 shows the critical view and a valid poll recovers it |
 | regression | `post-command-hold` | ui | one command is sent and the 2 s hold window does not disturb polling |
 | regression | `webhook-command-path` | ui | with the REST API disabled the command uses the webhook path |
-| extended | `escalation-window` | protocol | persistent failure escalates to critical, then recovers |
+| extended | `escalation-window` | ui | a stale sitemap error is critical, then recovers |
 | extended | `openhab-restart` | protocol | an openHAB outage window stays temporary and the app returns by itself |
 | extended | `oversized-response` | protocol | 2 MiB body is reported as a critical error |
 | extended | `slow-response` | protocol | slow responses are applied without an error view |

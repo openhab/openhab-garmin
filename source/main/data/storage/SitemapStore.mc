@@ -1,6 +1,7 @@
 import Toybox.Lang;
 import Toybox.Application.Storage;
 import Toybox.Application;
+import Toybox.Application.Properties;
 import Toybox.Time;
 import Toybox.System;
 
@@ -96,21 +97,20 @@ class SitemapStore  {
         return _title;
     }
 
-    // Returns the age of the sitemap that is currently in memory
-    /*
+    // Returns the age of the sitemap that is currently in memory.
+    // E2E builds apply the debug-only offset through effectiveSitemapAgeSeconds().
     (:typecheck(disableGlanceCheck))
     public static function getSitemapAge() as Duration? {
         if( _json != null ) {
             var age = Time.now().subtract( new Moment( _json[1] ) );
             if( age instanceof Duration ) {
-                return age;
+                return new Duration( effectiveSitemapAgeSeconds( age.value() ) );
             } else {
                 throw new GeneralException( "SitemapStore.getSitemapAge: subtract returned invalid result." );
             }
         }
         return null;
     }
-    */
 
     // Returns the age of the sitemap that is currently in memory
     (:typecheck(disableGlanceCheck))
@@ -176,10 +176,92 @@ class SitemapStore  {
                     new Moment( ( _json as StoredJson )[1] ) 
                 );
             // Logger.debug( "SitemapStore.isSitemapFresh=" + ( dataAge < Config.STATE_EXPIRATION_TIME ) );
-            return dataAge < BaseConfig.STATE_EXPIRATION_TIME;
+            return isSitemapAgeFresh( dataAge, BaseConfig.STATE_EXPIRATION_TIME );
         } else {
             return false;
         }
+    }
+
+    /*
+     * E2E-only sitemap-age seam.
+     *
+     * The app classifies a sitemap communication error by the age of the
+     * cached sitemap: fresh means a toast, stale means the full-screen error.
+     * Real elapsed time cannot be controlled by a test, so an E2E scenario
+     * sets ``e2eSitemapAgeOffsetSeconds`` in the harness-generated
+     * settings.xml override. The value is added to the age in seconds and may
+     * be negative, which is how a scenario forces "fresh" no matter how long
+     * the run has taken.
+     *
+     * The property is deliberately absent from ``resources/settings``: that
+     * file ships in release builds and would expose the setting in Garmin's
+     * app settings. Only the generated override declares it. Release builds
+     * return a constant zero offset and apply no offset arithmetic.
+     */
+
+    // Pure age arithmetic without a clock or a property read, so the unit
+    // tier can pin the negative, zero and positive cases. Debug-only: the
+    // release paths never perform offset arithmetic.
+    (:debug)
+    public static function applySitemapAgeOffset(
+        rawAgeSeconds as Number,
+        offsetSeconds as Number
+    ) as Number {
+        return rawAgeSeconds + offsetSeconds;
+    }
+
+    // The expiry rule for one age, shared by the freshness check and the
+    // unit test. Negative offsets intentionally force a fresh result. The
+    // expiry is passed in so this helper stays free of config symbols: the
+    // enclosing class is a glance class, and BaseConfig is not available in
+    // every glance function scope.
+    (:debug)
+    public static function isAgeWithinExpiry(
+        rawAgeSeconds as Number,
+        offsetSeconds as Number,
+        expirationSeconds as Number
+    ) as Boolean {
+        return applySitemapAgeOffset( rawAgeSeconds, offsetSeconds )
+               < expirationSeconds;
+    }
+
+    // Debug-only offset read. The property is declared only in the harness
+    // settings override; in a normal build Properties.getValue() returns null
+    // and the offset is zero.
+    (:debug)
+    private static function sitemapAgeOffsetSeconds() as Number {
+        var offset = Properties.getValue( "e2eSitemapAgeOffsetSeconds" ) as Number?;
+        return offset != null ? offset : 0;
+    }
+    (:release)
+    private static function sitemapAgeOffsetSeconds() as Number {
+        return 0;
+    }
+
+    (:debug)
+    private static function effectiveSitemapAgeSeconds( rawAgeSeconds as Number ) as Number {
+        return applySitemapAgeOffset( rawAgeSeconds, sitemapAgeOffsetSeconds() );
+    }
+    // Release keeps the raw age and performs no offset arithmetic.
+    (:release)
+    private static function effectiveSitemapAgeSeconds( rawAgeSeconds as Number ) as Number {
+        return rawAgeSeconds;
+    }
+
+    (:debug)
+    private static function isSitemapAgeFresh(
+        rawAgeSeconds as Number,
+        expirationSeconds as Number
+    ) as Boolean {
+        return isAgeWithinExpiry( rawAgeSeconds, sitemapAgeOffsetSeconds(), expirationSeconds );
+    }
+    // Release keeps the plain expiry rule and performs no offset arithmetic.
+    (:release)
+    private static function isSitemapAgeFresh(
+        rawAgeSeconds as Number,
+        expirationSeconds as Number
+    ) as Boolean {
+        return rawAgeSeconds < expirationSeconds;
     }
 
     // Persist the current data to storage

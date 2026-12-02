@@ -34,7 +34,11 @@ from typing import Any, List, Mapping, Optional, Sequence, Set, Tuple
 from xml.sax.saxutils import escape
 
 from .paths import repo_root
-from .settings import AppSettings, resolve_tokens
+from .settings import (
+    HARNESS_ONLY_PROPERTIES,
+    AppSettings,
+    resolve_tokens,
+)
 
 #: ``monkeyc`` rejects a device qualifier that the SDK's ``api.db`` does not
 #: define. The compiler repeats the line for each occurrence; the device name
@@ -270,13 +274,61 @@ def render_settings_xml(
 
     rendered = _SETTINGS_PROPERTY.sub(replace, source)
     missing = sorted(set(properties) - seen)
-    if missing:
+    harness_only = [name for name in missing if name in HARNESS_ONLY_PROPERTIES]
+    rejected = [name for name in missing if name not in HARNESS_ONLY_PROPERTIES]
+    if rejected:
         raise JungleError(
             "settings.xml has no <property> element for "
-            f"{', '.join(missing)}; the fixture and the app's resources have "
+            f"{', '.join(rejected)}; the fixture and the app's resources have "
             "drifted apart"
         )
+    if harness_only:
+        rendered = _append_harness_properties(
+            rendered,
+            {name: properties[name] for name in harness_only},
+            environ,
+        )
     return rendered
+
+
+#: Closing tag of the ``<properties>`` block that receives harness-only
+#: entries. The indentation is reused so the generated override stays readable.
+_PROPERTIES_CLOSE = re.compile(
+    r"^(?P<indent>[ \t]*)</properties>[ \t]*$", re.MULTILINE
+)
+
+#: The ``type`` a harness-only property is declared with in ``settings.xml``.
+_HARNESS_XML_TYPES = {bool: "boolean", int: "number", str: "string"}
+
+
+def _append_harness_properties(
+    rendered: str,
+    values: Mapping[str, Any],
+    environ: Optional[Mapping[str, str]],
+) -> str:
+    """Add harness-only properties to the override's ``<properties>`` block.
+
+    These entries have no counterpart in the app's own ``settings.xml`` on
+    purpose: the app's file ships in release builds. Only names in
+    ``HARNESS_ONLY_PROPERTIES`` reach this function, which is why an unlisted
+    undeclared key is still rejected by ``render_settings_xml``.
+    """
+    match = _PROPERTIES_CLOSE.search(rendered)
+    if match is None:
+        raise JungleError(
+            "settings.xml has no <properties> block for the harness-only "
+            f"properties: {', '.join(sorted(values))}"
+        )
+    child_indent = match.group("indent") + "    "
+    lines = []
+    for name in sorted(values):
+        declared_type = _HARNESS_XML_TYPES[HARNESS_ONLY_PROPERTIES[name]]
+        value = _xml_value(resolve_tokens(values[name], environ), declared_type)
+        lines.append(
+            f'{child_indent}<property id="{name}" type="{declared_type}">'
+            f"{value}</property>\n"
+        )
+    return rendered[: match.start()] + "".join(lines) + rendered[match.start():]
 
 
 def _xml_value(value: Any, declared_type: str) -> str:
@@ -311,12 +363,39 @@ def write_resource_override(
     try:
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / "settings.xml"
-        target.write_text(
-            render_settings_xml(text, properties, environ=environ), encoding="utf-8"
-        )
+        rendered = render_settings_xml(text, properties, environ=environ)
+        target.write_text(rendered, encoding="utf-8")
     except OSError as error:
         raise JungleError(f"cannot write the settings override in {directory}: {error}") from None
+    _verify_harness_properties(target.read_text(encoding="utf-8"), properties, environ)
     return target
+
+
+def _verify_harness_properties(
+    rendered: str,
+    properties: Mapping[str, Any],
+    environ: Optional[Mapping[str, str]],
+) -> None:
+    """Assert the written override really carries every requested harness value.
+
+    ``monkeyc``'s settings JSON mirrors the user-visible settings, so a
+    harness-only property (which deliberately has no ``<setting>``) cannot be
+    verified there. This checks the file the compiler actually reads back.
+    """
+    problems = []
+    for name, value in properties.items():
+        if name not in HARNESS_ONLY_PROPERTIES:
+            continue
+        declared_type = _HARNESS_XML_TYPES[HARNESS_ONLY_PROPERTIES[name]]
+        expected = _xml_value(resolve_tokens(value, environ), declared_type)
+        element = f'<property id="{name}" type="{declared_type}">{expected}</property>'
+        if element not in rendered:
+            problems.append(f"{name}: expected {element!r} in the override")
+    if problems:
+        raise JungleError(
+            "the generated settings override does not carry the harness-only "
+            "properties:\n  " + "\n  ".join(problems)
+        )
 
 
 def _variable_values(lines: Sequence[str]) -> dict:

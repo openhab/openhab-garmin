@@ -13,6 +13,12 @@
 # launch -- so the very first failure is already "stale" and goes straight to
 # the full-screen error view. The temporary-toast path only exists while a
 # fresh sitemap is held, which is why the rule is installed mid-run.
+#
+# The cached sitemap's age is also forced fresh with a negative debug offset
+# (settings.e2eSitemapAgeOffsetSeconds = -60), so the toast classification is
+# deterministic: it cannot drift to "stale" when the preceding steps happen to
+# take longer than the 10 s window. See tests/docs/scenarios.md, "Forcing the
+# sitemap age".
 
 name: http-503-recovery
 description: Three 503 polls produce a toast, then the app recovers without a restart.
@@ -28,6 +34,11 @@ openhab:
     E2E_Temperature: "20.0"
 language: eng
 timeout_s: 300
+# Harness-only debug property (never declared in the app's settings.xml): the
+# sitemap age is offset by -60 s so the cached sitemap stays "fresh" for the
+# whole scenario, whatever the real elapsed time.
+settings:
+  e2eSitemapAgeOffsetSeconds: -60
 
 covers:
   - errors.temporary
@@ -38,6 +49,9 @@ manual_checks:
   - >-
     This proves a three-poll sitemap outage stays temporary; it does not prove
     loss and recovery of the phone, Wi-Fi or the local network.
+  - >-
+    The age is forced fresh with the debug offset, so this does not prove that
+    real elapsed time produces the same temporary classification.
 
 steps:
   - action: launch
