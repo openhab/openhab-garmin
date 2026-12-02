@@ -3047,12 +3047,23 @@ class WineSimulatorDriver(SimulatorDriver):
         """
         return ""
 
-    def _click_declared_key(
-        self, window: str, key: SimulatorKey, count: int, hold: bool = False
+    def _prepare_press_frame(self, window: str, geometry: dict) -> None:
+        """Called with fresh window geometry before a press point is mapped.
+
+        A driver whose measured screen rectangle is stored in screen coordinates
+        must re-anchor it here: a window manager can place or re-place the window,
+        and a cached origin silently offsets every click. Empty by default.
+        """
+
+    def _validate_press_point(
+        self, window: str, geometry: dict, x: int, y: int, key: "SimulatorKey"
     ) -> None:
-        geometry = self._geometry(window)
-        mapper = self._mapper()
-        x, y = mapper.point(key.location)
+        """Refuse a press point that is not inside the window.
+
+        Coordinates here are window points, which is what Wine's mapper produces.
+        A driver that maps to **screen** coordinates overrides this, because the
+        same numbers are then compared against the window's screen rectangle.
+        """
         if not (0 <= x < geometry["width"] and 0 <= y < geometry["height"]):
             raise DriverError(
                 f"the declared {key.describe()} maps to window ({x},{y}), outside "
@@ -3062,6 +3073,15 @@ class WineSimulatorDriver(SimulatorDriver):
                 f"{ENV_SCREEN_RECT}=x,y,width,height to the screen rectangle from a "
                 f"screenshot, or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
             )
+
+    def _click_declared_key(
+        self, window: str, key: SimulatorKey, count: int, hold: bool = False
+    ) -> None:
+        geometry = self._geometry(window)
+        self._prepare_press_frame(window, geometry)
+        mapper = self._mapper()
+        x, y = mapper.point(key.location)
+        self._validate_press_point(window, geometry, x, y, key)
         for _ in range(max(1, int(count))):
             if key.is_hold or hold:
                 self._pointer_down(
@@ -3295,6 +3315,7 @@ class WineSimulatorDriver(SimulatorDriver):
             )
         window = self._require_window()
         self._focus_window(window)
+        self._prepare_press_frame(window, self._geometry(window))
         mapper = self._mapper()
         rect = self._screen_rect_for(window, device)
         if mapper.display is not None:

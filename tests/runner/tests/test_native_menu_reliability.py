@@ -188,6 +188,7 @@ def test_the_click_variant_clicks_the_computed_label(
     tmp_path: Path, monkeypatch
 ) -> None:
     driver = create_driver("native", layout=_layout(tmp_path))
+    driver._all_viewable_popups = lambda: []
     driver._geometry = lambda window: {"x": 100, "y": 50, "width": 446, "height": 700}
     pixels, width, height = _strip([(4, 20), (26, 74), (80, 148)], 446, MENU_BAR_HEIGHT)
     sent: List[str] = []
@@ -221,6 +222,7 @@ def test_the_click_variant_clicks_the_computed_label(
 
 def test_a_pinned_label_points_skip_the_capture(tmp_path: Path, monkeypatch) -> None:
     driver = create_driver("native", layout=_layout(tmp_path))
+    driver._all_viewable_popups = lambda: []
     monkeypatch.setenv("E2E_NATIVE_SETTINGS_POINT", "37,11")
 
     def run(command, **kwargs):  # noqa: ANN001
@@ -392,17 +394,97 @@ def test_a_canvas_that_never_agrees_is_refused_with_its_positions(
     assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
 
 
-def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> None:
-    """Measured at `a2d0523`: canvas +77+237 mapped ENTER to (757,513) in 446x607.
+# -- a clean menu state on entry --------------------------------------------
+def _popup_driver(tmp_path: Path, monkeypatch, *, closable: bool):
+    """A driver whose non-simulator children are all viewable popups."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    ids = [77, 78, 79]
+    state = {window: VIEWABLE for window in ids}
+    driver._children_ids = lambda: [1] + ids
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
 
-    The refusal is right; the point is a symptom, so the message must name the
-    measured canvas and the pin instead of only the bad coordinate.
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            return _Completed(0, state.get(int(command[2]), ""))
+        if command[0] == "xdotool" and "Escape" in command and closable:
+            for window in ids:
+                state[window] = UNMAPPED
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr("e2e.sim.native.MENU_CLOSE_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    return driver
+
+
+def test_a_leaked_popup_is_closed_before_the_next_action(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `2e1e52e`: 3 viewable popups left by the previous scenario.
+
+    `alt+s` then does nothing (the popup holds the grab) and the label read
+    captures the popup, which reported `0 newly viewable` and `Settings at not
+    found` for a simulator that simply had a menu open.
+    """
+    driver = _popup_driver(tmp_path, monkeypatch, closable=True)
+
+    line = driver._ensure_clean_menu_state("1", where="connection start")
+
+    assert "3 viewable" in line
+    assert "all closed after 1 Escape(s)" in line
+    assert driver._all_viewable_popups() == []
+    assert "menu baseline (connection start)" in (
+        tmp_path / "driver.log"
+    ).read_text(encoding="utf-8")
+
+
+def test_a_popup_that_survives_entry_cleanup_names_itself(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """"The menu did not open" was the wrong diagnosis; it was already open."""
+    driver = _popup_driver(tmp_path, monkeypatch, closable=False)
+
+    with pytest.raises(DriverError) as error:
+        driver._ensure_clean_menu_state("1", where="before WiFi -> Connected")
+
+    message = str(error.value)
+    assert "a menu was already open before WiFi -> Connected" in message
+    assert "[77, 78, 79]" in message
+    assert "takes the keyboard grab" in message
+
+
+def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
+    """A fully inked strip is an open popup, not a reader failure."""
+    driver = _popup_driver(tmp_path, monkeypatch, closable=True)
+
+    with pytest.raises(DriverError) as error:
+        driver._menu_bar_point("1")
+
+    message = str(error.value)
+    assert "a popup is already open" in message
+    assert "not a reader failure" in message
+
+
+def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> None:
+    """Measured at `2e1e52e`: canvas +77+135, window origin +380+243, point (757,513).
+
+    The point was computed for a frame the window does not occupy, so the
+    diagnosis is the canvas rather than the device definition. One frame is used
+    by both the click and the check.
     """
     from e2e.sim.wine import Button, ScreenRect, SimulatorKey
 
     driver = create_driver("native", layout=_layout(tmp_path))
-    driver._detected_screen_rect = ScreenRect(x=77, y=287, width=260, height=260)
-    driver._geometry = lambda window: {"x": 0, "y": 0, "width": 446, "height": 607}
+    driver._detected_screen_rect = ScreenRect(x=457, y=378, width=260, height=260)
+    driver._canvas_offset = (77, 135)
+    driver._geometry = lambda window: {
+        "x": 380,
+        "y": 243,
+        "width": 446,
+        "height": 607,
+    }
     driver._mapper = lambda: type(
         "Mapper", (), {"point": lambda self, location: (757, 513), "source": "test"}
     )()
@@ -416,16 +498,63 @@ def test_an_impossible_click_names_the_canvas_it_came_from(tmp_path: Path) -> No
         driver._click_declared_key("2097164", key, 1)
 
     message = str(error.value)
-    assert "outside the 446x607 simulator window" in message
-    assert "measured at +77+287 260x260" in message
+    assert "inside the window at +380+243 446x607" in message
+    assert "outside the canvas at +457+378 260x260" in message
     assert "E2E_NATIVE_SCREEN_RECT=x,y,width,height" in message
-    assert "canvas detection round" in message
+
+
+def test_the_window_origin_is_read_fresh_and_the_canvas_re_anchored(
+    tmp_path: Path,
+) -> None:
+    """The WM can place or move the window; a cached origin would offset every click."""
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._log_path = tmp_path / "driver.log"
+    driver._detected_screen_rect = ScreenRect(x=77, y=135, width=260, height=260)
+    driver._canvas_offset = (77, 135)
+
+    driver._prepare_press_frame(
+        "2097164", {"x": 380, "y": 243, "width": 446, "height": 607}
+    )
+
+    assert driver._detected_screen_rect is not None
+    assert (driver._detected_screen_rect.x, driver._detected_screen_rect.y) == (
+        457,
+        378,
+    )
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "window origin +380+243" in log
+    assert "canvas re-anchored from +77+135 to +457+378" in log
+
+
+def test_a_point_inside_the_canvas_passes_the_frame_check(tmp_path: Path) -> None:
+    """The regression itself: a valid press must not be rejected for its frame."""
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._detected_screen_rect = ScreenRect(x=457, y=378, width=260, height=260)
+    driver._canvas_offset = (77, 135)
+    geometry = {"x": 380, "y": 243, "width": 446, "height": 607}
+    key = SimulatorKey(
+        button=Button.ENTER,
+        location=ScreenRect(x=0, y=0, width=1, height=1),
+        source="onSelect",
+    )
+
+    driver._validate_press_point("2097164", geometry, 500, 420, key)
 
 
 def test_a_pinned_canvas_skips_every_capture(tmp_path: Path, monkeypatch) -> None:
     driver = create_driver("native", layout=_layout(tmp_path))
     driver._require_started = lambda: _Device()
     driver._require_window = lambda: "2097164"
+    driver._geometry = lambda window: {
+        "x": 0,
+        "y": 0,
+        "width": 446,
+        "height": 607,
+    }
     monkeypatch.setenv("E2E_NATIVE_SCREEN_RECT", "178,189,260,260")
 
     def locate(*args, **kwargs):  # noqa: ANN001

@@ -412,6 +412,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: ``display.location`` is art space and lands on window background on
         #: this build, so clicks must not use it.
         self._detected_screen_rect: Optional[ScreenRect] = None
+        #: The same canvas in **window** coordinates, so a window manager can move
+        #: the window without invalidating every click (see
+        #: ``_prepare_press_frame``).
+        self._canvas_offset: Optional[Tuple[int, int]] = None
         #: The window manager, asked once per session: it decides whether the
         #: driver can activate a window or only focus it.
         self._wm_checked = False
@@ -619,6 +623,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         super().wait_ready(timeout_s)
         self._detect_screen_rect()
+        # Start clean, and say so: a popup left over from a previous run in the
+        # same display makes the first menu action of this scenario look like an
+        # app failure, so the state is verified rather than assumed.
+        self._ensure_clean_menu_state(
+            self._require_window(), where="simulator start"
+        )
 
     def _launch_plans(self, device):  # type: ignore[no-untyped-def]
         """Try the keydown/keyup hold first on native.
@@ -758,9 +768,16 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                     "device's declared size; fix the pin."
                 )
             self._detected_screen_rect = override
+            geometry = self._geometry(window)
+            self._canvas_offset = (
+                override.x - geometry.get("x", 0),
+                override.y - geometry.get("y", 0),
+            )
             self._record(
                 f"device canvas pinned by {ENV_NATIVE_SCREEN_RECT} at "
-                f"+{override.x}+{override.y} {override.width}x{override.height}"
+                f"+{override.x}+{override.y} {override.width}x{override.height} "
+                f"(+{self._canvas_offset[0]}+{self._canvas_offset[1]} in the window "
+                f"at +{geometry.get('x', 0)}+{geometry.get('y', 0)})"
             )
             return
 
@@ -781,12 +798,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                         width=found.width,
                         height=found.height,
                     )
+                    self._canvas_offset = (found.x, found.y)
                     self._record(
                         f"device canvas agreed on round {round_number} of "
                         f"{CANVAS_DETECT_ROUNDS} at +{found.x}+{found.y} in the "
                         f"{geometry.get('width', 0)}x{geometry.get('height', 0)} "
-                        f"window ({self._detected_screen_rect.x},"
-                        f"{self._detected_screen_rect.y} on screen), "
+                        f"window (window origin +{geometry.get('x', 0)}"
+                        f"+{geometry.get('y', 0)}), "
                         f"{found.width}x{found.height}, ink {found.fraction:.1%}; "
                         f"declared display.location {self._definition.display} is "
                         "art space and is not used for clicks"
@@ -1123,16 +1141,20 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         window = self._require_window()
         self._window_manager()
         self._focus_window(window)
+        # Clean at entry: a popup left by an earlier scenario makes the first
+        # action of this one look like an app failure (measured at `2e1e52e`).
+        evidence = [self._ensure_clean_menu_state(window, where="connection start")]
         # Baseline for the open/close checks: the **viewable** windows at this
-        # point. Identity is not enough - a GTK popup that was closed earlier in
-        # the session is reused rather than destroyed, so "a child window that did
-        # not exist before" is the wrong question. What matters is a window that
-        # was not viewable before and is viewable now.
+        # point, which the line above has just proved empty. Identity is not
+        # enough - a GTK popup that was closed earlier in the session is reused
+        # rather than destroyed, so "a child window that did not exist before" is
+        # the wrong question. What matters is a window that was not viewable
+        # before and is viewable now.
         baseline = self._menu_baseline()
-        evidence = [
+        evidence.extend(
             self._drive_menu(window, selection, baseline)
             for selection in connection_menu_selections(mode)
-        ]
+        )
         evidence.append(self._restore_input_after_menu(window, baseline))
         summary = "; ".join(evidence)
         self._record(
@@ -1153,16 +1175,18 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         keys = menu_key_plan(selection)
         mnemonic, arrows = keys[0], keys[1:]
-        self._close_menu_windows(window, baseline)
+        entry = self._ensure_clean_menu_state(
+            window, where=f"before {selection.describe()}"
+        )
         opened_by, attempts = self._open_menu(window, baseline, mnemonic)
         popups = self._viewable_menu_windows(baseline)
         for keysym in arrows:
             self._send_menu_key(window, keysym)
         closed = self._close_menu_windows(window, baseline)
         detail = (
-            f"{selection.describe()} <- {' '.join(keys)}; opened by {opened_by} "
-            f"after {attempts} attempt(s), popup window(s) {popups or 'none'}; "
-            f"{closed}"
+            f"{selection.describe()} <- {' '.join(keys)}; {entry}; opened by "
+            f"{opened_by} after {attempts} attempt(s), popup window(s) "
+            f"{popups or 'none'}; {closed}"
         )
         self._record(f"connection menu: {detail}")
         return detail
@@ -1263,7 +1287,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         order (``File``, ``Settings``, ...) picks the second. The point is
         therefore a function of the capture, not of a hard-coded offset, and the
         runs are logged so a wrong strip is diagnosable.
+
+        A viewable popup is refused outright: the strip would be the popup, not
+        the menu bar, and that reads as `1 label run [0-446]` - a fully inked
+        strip that looks like a reader bug rather than an open menu (measured at
+        `2e1e52e`).
         """
+        open_popups = self._all_viewable_popups()
+        if open_popups:
+            raise DriverError(
+                f"cannot read the menu bar: a popup is already open "
+                f"({open_popups} are viewable), so the top strip is the popup and "
+                "not the menu bar.\n"
+                "This is not a reader failure: close the popup first. The menu "
+                "actions do that at entry with bounded Escape presses, so reaching "
+                "here means the popup survived them."
+            )
         pinned = os.environ.get(ENV_NATIVE_SETTINGS_POINT, "").strip()
         if pinned:
             parsed = parse_point(pinned)
@@ -1405,7 +1444,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return []
 
     def _close_menu_windows(self, window: str, baseline: Sequence[int]) -> str:
-        """Close any viewable menu window left open, and say how it went."""
+        """Close any menu window **this action** opened, and say how it went.
+
+        A popup that was viewable before the action is not this action's; the
+        entry cleanup is responsible for those. One that is still viewable after
+        the arrows is this action's leak, and it fails here rather than breaking a
+        later scenario: at `2e1e52e` three leftover popups made the *next*
+        scenario's first menu action look like an app failure.
+        """
         closed = 0
         leftovers = self._viewable_menu_windows(baseline, quiet=True)
         while leftovers and closed < MENU_CLOSE_ATTEMPTS:
@@ -1420,12 +1466,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 time.sleep(0.1)
         if leftovers:
             raise DriverError(
-                "the simulator's menu is still open: window(s) "
-                f"{leftovers} are viewable after {closed} Escape(s).\n"
+                "the menu this action opened is still viewable: window(s) "
+                f"{leftovers} after {closed} Escape(s).\n"
                 "A viewable popup sits over the device canvas and takes the "
-                "keyboard, so the next selection could not be made. Windows that "
-                "are listed but not viewable are unmapped and awaiting "
-                "destruction, which is normal."
+                "keyboard, so the next selection could not be made and the next "
+                "scenario would inherit it. Windows that are listed but not "
+                "viewable are unmapped and awaiting destruction, which is normal."
             )
         return f"menu closed after {closed} Escape(s)"
 
@@ -1451,6 +1497,80 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             "agree.\n"
         )
 
+    def _prepare_press_frame(self, window: str, geometry: dict) -> None:
+        """Re-anchor the canvas to the window's **current** origin.
+
+        The detected canvas is stored in screen coordinates, and a window manager
+        may place the window at a non-zero origin or move it. Measured at
+        `2e1e52e`: openbox put the window at `+380+243`, the canvas was detected
+        at `+77+135` in it, the mapper correctly produced screen coordinates, and
+        the bounds check compared those against the window *size* - so a valid
+        click was rejected as `(757,513) outside the 446x607 window`.
+
+        The canvas is therefore kept window-relative (``_canvas_offset``) and
+        rebuilt from a **fresh** origin before every press, so a stale origin
+        cannot offset the click and the validation frame is the click frame.
+        """
+        rect = self._detected_screen_rect
+        offset = self._canvas_offset
+        if rect is None or offset is None:
+            return
+        origin = (geometry.get("x", 0), geometry.get("y", 0))
+        anchor = ScreenRect(
+            x=origin[0] + offset[0],
+            y=origin[1] + offset[1],
+            width=rect.width,
+            height=rect.height,
+        )
+        if (anchor.x, anchor.y) != (rect.x, rect.y):
+            self._record(
+                f"window origin {origin[0]:+d}{origin[1]:+d}; canvas re-anchored "
+                f"from +{rect.x}+{rect.y} to +{anchor.x}+{anchor.y} "
+                f"(+{offset[0]}+{offset[1]} in the window)"
+            )
+            self._detected_screen_rect = anchor
+
+    def _validate_press_point(
+        self, window: str, geometry: dict, x: int, y: int, key  # noqa: ANN001
+    ) -> None:
+        """Check the point against the window's screen rectangle, then the canvas.
+
+        One frame: the mapper produces screen coordinates, so the window is
+        compared as its screen rectangle (fresh origin from the same geometry the
+        click uses). A point inside the window but outside the canvas is a canvas
+        problem, and says so.
+        """
+        origin = (geometry.get("x", 0), geometry.get("y", 0))
+        width, height = geometry.get("width", 0), geometry.get("height", 0)
+        inside_window = (
+            origin[0] <= x < origin[0] + width and origin[1] <= y < origin[1] + height
+        )
+        if not inside_window:
+            raise DriverError(
+                f"the declared {key.describe()} maps to screen ({x},{y}), outside "
+                f"the window at +{origin[0]}+{origin[1]} {width}x{height}.\n"
+                + self._screen_rect_hint()
+                + "The window origin is read fresh before every press, so this is "
+                "not a stale offset: the canvas or the device coordinates disagree "
+                "with the window.\n"
+                f"Pin {ENV_NATIVE_SCREEN_RECT}=x,y,width,height from a screenshot, "
+                f"or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
+            )
+        rect = self._detected_screen_rect
+        if rect is not None and not (
+            rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height
+        ):
+            raise DriverError(
+                f"the declared {key.describe()} maps to screen ({x},{y}), which is "
+                f"inside the window at +{origin[0]}+{origin[1]} {width}x{height} "
+                f"but outside the canvas at +{rect.x}+{rect.y} "
+                f"{rect.width}x{rect.height}.\n"
+                "A press outside the device screen cannot reach the app. Check "
+                "`canvas detection round` and `device canvas agreed on round` in "
+                f"logs/driver.log, or pin "
+                f"{ENV_NATIVE_SCREEN_RECT}=x,y,width,height."
+            )
+
     def _menu_baseline(self) -> List[int]:
         """The windows that are **viewable** right now, excluding the simulator.
 
@@ -1461,15 +1581,73 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         session and reused, so a child-window difference saw nothing. That made
         the verdict depend on how many menus the session had already driven.
         """
+        return self._all_viewable_popups()
+
+    def _all_viewable_popups(self) -> List[int]:
+        """Every viewable child window that is not the simulator itself."""
         simulator = str(getattr(self, "_window", "") or "")
-        viewable: List[int] = []
+        found: List[int] = []
         for candidate in self._children_ids():
             if str(candidate) == simulator:
                 continue
-            text = self._map_state(candidate)
-            if is_viewable(text):
-                viewable.append(candidate)
-        return viewable
+            if is_viewable(self._map_state(candidate)):
+                found.append(candidate)
+        return found
+
+    def _escape_until_no_viewable(self, window: str) -> Tuple[int, List[int]]:
+        """Send ``Escape`` until nothing viewable is left; return tries and rest."""
+        closed = 0
+        leftovers = self._all_viewable_popups()
+        while leftovers and closed < MENU_CLOSE_ATTEMPTS:
+            closed += 1
+            self._focus_window(window)
+            self._run(xdotool_key_command("Escape", 1), action="close the menu")
+            deadline = time.monotonic() + MENU_CLOSE_TIMEOUT_S
+            while time.monotonic() < deadline:
+                leftovers = self._all_viewable_popups()
+                if not leftovers:
+                    break
+                time.sleep(0.1)
+        return closed, leftovers
+
+    def _ensure_clean_menu_state(self, window: str, *, where: str) -> str:
+        """Close every viewable non-simulator window before a menu action.
+
+        Measured on the VM at `2e1e52e`: `connection-ble-offline` started with
+        **three** viewable popups left by the scenario before it, in the same
+        simulator process. `alt+s` then did nothing (the popup holds the keyboard
+        grab) and the label read captured the popup instead of the menu bar, so the
+        failure reported `0 newly viewable` and `Settings at not found` for a
+        simulator that simply already had a menu open.
+
+        Closing at *entry* is the fix: the popup may have been left by something
+        else, so "close the popup I opened" cannot be the only cleanup. Closing at
+        exit is guarded separately, because a menu this driver opened and left open
+        is a defect in this action even if the app's mode changed.
+        """
+        children = len(self._children_ids())
+        before = self._all_viewable_popups()
+        if not before:
+            line = f"menu baseline ({where}): {children} child window(s), 0 viewable"
+            self._record(line)
+            return line
+        closed, leftovers = self._escape_until_no_viewable(window)
+        if leftovers:
+            raise DriverError(
+                f"a menu was already open {where}: window(s) {leftovers} are "
+                f"viewable after {closed} Escape(s).\n"
+                "A viewable popup covers the menu bar and takes the keyboard grab, "
+                "so `alt+s` goes to the popup and the label read would capture the "
+                "popup instead of the bar. The driver closes every viewable "
+                "non-simulator window at the start of each menu action and after "
+                "each one; these survived, so something else is holding input."
+            )
+        line = (
+            f"menu baseline ({where}): {children} child window(s), "
+            f"{len(before)} viewable, all closed after {closed} Escape(s)"
+        )
+        self._record(line)
+        return line
 
     def _map_state(self, window: int) -> str:
         """``xwininfo -id <id> -stats`` for one window, or ``""``."""

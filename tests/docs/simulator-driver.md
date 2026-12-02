@@ -1407,10 +1407,81 @@ window is active. The click lever stays as a fallback and as the guard's
 diagnosis; it did not need to fire.
 
 If a window manager turns out to change the window geometry or position, the
-goldens are the symptom: they are whole-window captures, so re-capture rather
-than re-baseline silently, and say which. The canvas detector measures itself, so
-a moved window is not itself a failure — but `E2E_NATIVE_SCREEN_RECT` must be
-re-pinned rather than trusted.
+goldens are **not** the symptom: a golden is a crop of the window rectangle, so a
+window that merely _moves_ is position-independent and needs no re-capture. What a
+moved window breaks is the coordinate math (see "One coordinate frame for a
+press"), which is why the window origin is read fresh before every press. Re-capture
+the three goldens only if the window **size** changes.
+
+### A menu action only starts from a verified clean menu state
+
+Measured at `2e1e52e`: `connection-ble-offline` began with **three** popups left
+open by the scenario that ran before it, in the same simulator process.
+
+```text
+the menu did not open, attempt 1 (tap): 16 child window(s), 3 viewable before, 0 newly viewable (none), active window 0x40000c, window manager Openbox
+menu bar (top 26 row(s) of the 446x607 window): 1 label run(s) [0-446] -> Settings at not found
+```
+
+The baseline logic was right to refuse them as "newly viewable"; the _diagnosis_
+was wrong. Two things follow from the same cause: `alt+s` does nothing while a
+popup holds the keyboard grab, and the label read captures the popup instead of
+the menu bar, which is why the strip came back as `1 label run [0-446]` (fully
+inked). Nothing was wrong with the reader.
+
+So a menu action now **enters clean** rather than assuming it:
+
+1. Every viewable non-simulator window is closed at the start of each action,
+   with bounded `Escape` presses, re-checked by map state, and the baseline is
+   logged: `menu baseline (before WiFi -> Connected): 16 child window(s), 3
+   viewable, all closed after 1 Escape(s)`. A popup that survives fails the
+   action naming its ids, because a viewable popup covers the menu bar and takes
+   the grab.
+1. The same check runs at simulator start (`menu baseline (simulator start)`), so
+   a leak from an earlier run in the same display is caught at the beginning
+   rather than the middle of a scenario.
+1. A menu this action opened and left viewable fails **this** action
+   (`the menu this action opened is still viewable`), even if the app's mode
+   changed. Leaks are otherwise silent until they break a later scenario, which
+   is exactly what happened.
+1. The label read refuses outright when a popup is viewable, instead of reading
+   the popup's strip and reporting `Settings at not found`.
+
+**Clean simulator state** therefore means, and is what a scenario is entitled to
+assume: no viewable window besides the simulator's own, no stale `$HOME/Sim-root`
+lock, and cleared app data (`GARMIN/APPS/DATA` and `TEMP`). This is the third
+instance of cross-scenario leakage in this project - after the sitemap cache
+(#402) and the shared build cache - so the state is verified at the start rather
+than trusted between scenarios.
+
+### One coordinate frame for a press
+
+Measured at `2e1e52e`, with openbox placing the window at `+380+243`:
+
+```text
+canvas agreed on round 2 of 4 at +77+135 in the 446x607 window
+window origin +380+243; canvas re-anchored from +77+135 to +457+378 (+77+135 in the window)
+```
+
+The canvas was stored in **screen** coordinates, the mapper correctly produced a
+screen point, and the bounds check compared that point against the window **size**
+- so a valid press was rejected as `(757,513) outside the 446x607 window`. The
+arithmetic was right; the frame was wrong.
+
+Now:
+
+* the canvas is kept **window-relative** (`_canvas_offset`) as well as on screen;
+* `_prepare_press_frame()` runs before **every** press with geometry read
+  _fresh_ (`xdotool getwindowgeometry`), re-anchors the canvas to the current
+  origin and logs it, so a window manager that places or re-places the window
+  cannot leave a stale offset behind;
+* `_validate_press_point()` compares in the same frame as the click (the window's
+  screen rectangle) and then requires the point to be inside the **canvas**,
+  saying which of the two it missed. A press is never rejected "because it was
+  compared to the wrong rectangle".
+
+Wine keeps its window-relative mapper, which is why this lives as two overridable
+hooks rather than in the shared press path.
 
 ### The canvas rectangle is derived, not discovered once
 
@@ -1761,10 +1832,11 @@ index 7) and the input limitation below.
 openbox active, both legs of `connection-ble-offline` opened on the first tap
 attempt (`menu opened by tap on attempt 1: viewable window(s) [4205406]`) and the
 transition was observed; minutes earlier without a WM the same scenario failed
-all three attempts with no new window. The click lever exists as the fallback and
-was not needed. What remains open is the two harness bugs that run exposed - a
-reused popup counted as closed, and a canvas that moved between captures - both
-fixed since, and neither measured yet.
+all three attempts with no new window. `connection-ble-wifi` then passed twice at
+`2e1e52e`. The click lever exists as the fallback and was not needed. What remains
+open is the three harness bugs those runs exposed - a reused popup counted as
+closed, a canvas that moved between captures, and popups leaking between
+scenarios plus a mixed coordinate frame - all fixed since, none measured yet.
 
 These were written and unit-tested without a Linux host, so none of them has
 executed yet. They are the gate before `native` replaces `wine`, in this order:
