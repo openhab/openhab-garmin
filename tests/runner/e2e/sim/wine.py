@@ -692,6 +692,30 @@ def xwininfo_children_command() -> List[str]:
     return ["xwininfo", "-root", "-children"]
 
 
+def xwininfo_id_command(window: int) -> List[str]:
+    """One window's statistics, including its map state."""
+    return ["xwininfo", "-id", str(window), "-stats"]
+
+
+_MAP_STATE = re.compile(r"Map State:\s*(\w+)")
+
+
+def parse_map_state(text: str) -> Optional[str]:
+    """The ``Map State`` from ``xwininfo -id <id> -stats``, e.g. ``IsViewable``.
+
+    A root-child listing says a window **exists**, not that it is on screen: a
+    closed GTK popup stays a child until it is destroyed. Only ``IsViewable``
+    means it can receive a click, so the map state is the question to ask.
+    """
+    match = _MAP_STATE.search(text or "")
+    return match.group(1) if match else None
+
+
+def is_viewable(text: str) -> bool:
+    """True only when the window is mapped and visible (not merely listed)."""
+    return parse_map_state(text) == "IsViewable"
+
+
 def xdotool_getwindowfocus_command() -> List[str]:
     return ["xdotool", "getwindowfocus"]
 

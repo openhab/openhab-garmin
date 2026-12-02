@@ -159,3 +159,63 @@ def test_preflight_rejects_a_transition_to_the_launch_mode() -> None:
 
 def test_every_mode_has_a_trace_name() -> None:
     assert CONNECTION_TRACE_MODES == {"ble": "BLE", "wifi": "WIFI", "offline": "OFFLINE"}
+
+
+def test_a_failed_input_press_includes_the_driver_diagnostics(tmp_path: Path) -> None:
+    """The press that produced nothing must say what was above the click point."""
+
+    class _DiagnosingDriver(_MenuDriver):
+        supports_connection_switch: ClassVar[bool] = True
+
+        def press_measured(self, button, count=1, **kwargs):  # noqa: ANN001
+            return type(
+                "Result",
+                (),
+                {
+                    "strong": False,
+                    "effect": False,
+                    "describe": lambda self: "mechanism=mouse; effect=none",
+                },
+            )()
+
+        def input_diagnostics(self) -> str:
+            return "  input: viewable window(s) besides the simulator: [42]"
+
+    driver = _DiagnosingDriver(STARTUP_BLE)
+    context = _context(tmp_path, driver)
+    step = parse_steps(
+        [
+            {"action": "launch"},
+            {"action": "press", "button": "ENTER", "expect": "input"},
+        ],
+        "test",
+    )[1]
+    with pytest.raises(engine.AssertionFailure) as error:
+        _runner(tmp_path)._do_press(step, context)
+    assert "[42]" in str(error.value)
+
+
+def test_a_driver_without_diagnostics_still_fails_cleanly(tmp_path: Path) -> None:
+    class _PlainDriver(_MenuDriver):
+        def press_measured(self, button, count=1, **kwargs):  # noqa: ANN001
+            return type(
+                "Result",
+                (),
+                {
+                    "strong": False,
+                    "effect": False,
+                    "describe": lambda self: "mechanism=mouse",
+                },
+            )()
+
+    driver = _PlainDriver(STARTUP_BLE)
+    step = parse_steps(
+        [
+            {"action": "launch"},
+            {"action": "press", "button": "ENTER", "expect": "input"},
+        ],
+        "test",
+    )[1]
+    with pytest.raises(engine.AssertionFailure) as error:
+        _runner(tmp_path)._do_press(step, _context(tmp_path, driver))
+    assert "no input derived" in str(error.value)

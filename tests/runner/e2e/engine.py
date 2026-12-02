@@ -550,6 +550,7 @@ class ScenarioRunner:
                 "being built looked like a successful press. Only an "
                 "INPUT/SELECT/COMMAND/FOCUS event proves the app handled it.\n"
                 + state
+                + self._input_diagnostics(context)
             )
         if expect == "effect" and not result.effect:
             raise AssertionFailure(
@@ -565,6 +566,24 @@ class ScenarioRunner:
                 f"requires none: {result.describe()}"
             )
         return PASSED, result.describe(), []
+
+    def _input_diagnostics(self, context: "_Context") -> str:
+        """What the driver can add when a press reached nothing.
+
+        A press that produced no event has two causes that look identical in the
+        trace: something is above the click point, or the app is not taking
+        input. The native driver answers the first from the X server (viewable
+        windows and focus) through ``input_diagnostics``; a driver without it
+        contributes nothing, so this stays optional.
+        """
+        getter = getattr(context.driver, "input_diagnostics", None)
+        if not callable(getter):
+            return ""
+        try:
+            text = getter()
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return "  input: diagnostics unavailable"
+        return f"\n{text}" if text else ""
 
     def _do_tap(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         count = step.get("count", 1)

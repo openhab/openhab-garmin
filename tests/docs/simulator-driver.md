@@ -1342,7 +1342,7 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
 | launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app; declared hit areas remain as fallbacks |
 | language | the ini is read back after writing: `eng` must have no `Language` key and a requested code must have its numeric index, or the start fails instead of running in a stale language |
-| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. After the keys it closes any menu window that stayed mapped, verifies the simulator holds the X focus, and proves input with a reversible `DOWN`/`UP` canary that must produce an app event you can name the row from |
+| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. After the keys it closes any menu window that is still **viewable** (a root-child listing is not proof: a closed popup stays listed) and records the focus state; a press that reaches nothing then reports the viewable windows through `input_diagnostics()` |
 
 The driver never claims that a menu action worked. It sends the keys, records
 the popup windows that appeared (X can see them natively) and returns that
@@ -1351,28 +1351,34 @@ prints a new `E2E:CONNECTION;mode=<target>` after it.
 
 ### Input after the simulator's own menu
 
-The native build's menu is a normal GTK menu bar, and driving it can leave the
-simulator unable to receive input even though the app is unchanged. Measured on
-the VM at `2b91ae0`: after the connection menu had been used, a press placed at
-the declared hit area (pointer verified, `settled=True`) produced **no pixel
-change and no app event**, twice, while the same press worked before the menu.
-That signature has two possible causes, and the driver now distinguishes them
-instead of sleeping:
+Measured on the VM at `2b91ae0`: after the connection menu had been used, a press
+placed at the declared hit area (pointer verified, `settled=True`) produced **no
+pixel change and no app event**, twice, while the same press worked before the
+menu. That symptom has two causes, and the driver must not guess between them:
 
-1. **A menu window is still mapped.** A popup that did not close sits over the
-   click point, so the button event goes to the menu, not the simulator. Every
-   window that appeared after the menu action and is still mapped is closed with
-   `Escape` (bounded), re-checked, and a failure names the ids.
-1. **Focus is not on the simulator.** Keys go to whatever holds focus. The
-   window is re-focused and `xdotool getwindowfocus` must report it, or the step
-   fails naming both ids.
-1. **The app is not accepting input at all** (a paused app answers nothing;
-   `AppLifecycle.isActive()` gates its toasts in the same way). A keyboard canary
-   proves this: `DOWN` must produce an `INPUT`, `FOCUS`, `SELECT` or `COMMAND`
-   event, and `UP` immediately after returns the highlight to the row the
-   scenario was on. If neither press is observed, the step fails here with both
-   hypotheses and the recorded focus and window state, because no later press in
-   that scenario could be trusted either.
+1. **A menu window above the click point.** The button event goes to the popup
+   instead of the simulator. Every window that appeared during the menu action is
+   therefore checked for its **map state** (`xwininfo -id <id> -stats`), and only
+   `IsViewable` counts as open: a closed GTK popup stays a child of the root
+   until it is destroyed, so a root-child listing reports it long after it can no
+   longer take a click. That distinction matters — an earlier version of this
+   check judged by the listing and refused every run with the same seven popups
+   that a passing run had just recorded as normal. A viewable leftover is closed
+   with a bounded series of `Escape` presses and re-checked; one that survives
+   fails the step naming the ids and their map state.
+1. **The app not taking input** — a paused app answers nothing, and
+   `AppLifecycle.isActive()` gates its toasts the same way. This is _not_
+   pre-checked with a canary: a one-row menu legitimately produces no
+   `FOCUS`/`SELECT` on `DOWN`, which is exactly what the `garmin_offline` fixture
+   has, so a "DOWN must emit an event" gate would fail correct runs. The
+   scenario's own measured press answers it instead: `expect: input` fails on a
+   press that produced no app event, and the failure now appends the driver's
+   `input_diagnostics()` — every viewable window besides the simulator plus the
+   focused window — so the two causes are distinguishable from that one message.
+
+Focus is re-established after the menu, and a mismatch is recorded rather than
+failed, because `press()` re-focuses the window immediately before every key or
+click; failing on a transient mismatch would only add false negatives.
 
 On this build a plain XTEST **key tap** is not delivered to the window at all —
 only a held `keydown`/`keyup` reaches the app — so `native` sets

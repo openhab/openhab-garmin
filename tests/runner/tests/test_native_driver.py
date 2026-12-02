@@ -172,101 +172,145 @@ def test_keys_are_held_on_native_and_tapped_on_wine(tmp_path: Path) -> None:
     assert WineSimulatorDriver.keyboard_hold is False
 
 
-def test_a_leftover_menu_window_is_reported(tmp_path: Path) -> None:
-    driver = create_driver("native", layout=_layout(tmp_path))
-    assert driver._menu_windows([1, 2], [1, 2, 9, 10]) == [9, 10]
-    assert driver._menu_windows([1, 2, 3], [1, 2]) == []
+VIEWABLE = """
+xwininfo: Window id: 0x40100c
+
+  Absolute upper-left X:  100
+  Map State: IsViewable
+  Override Redirect State: no
+"""
+
+UNMAPPED = """
+xwininfo: Window id: 0x40101c
+
+  Absolute upper-left X:  100
+  Map State: IsUnMapped
+  Override Redirect State: yes
+"""
 
 
-def test_a_menu_that_will_not_close_fails_instead_of_pressing_blind(
+class _Windows:
+    """A fake X server: child ids plus a map state per id."""
+
+    def __init__(self, states: dict) -> None:
+        self.states = dict(states)
+
+    def children(self):
+        return sorted(self.states) + [1]
+
+    def run(self, command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            window = int(command[2])
+            state = self.states.get(window, UNMAPPED)
+        else:
+            state = ""
+        return type(
+            "Completed",
+            (),
+            {"returncode": 0, "stdout": state, "stderr": ""},
+        )()
+
+
+def test_map_state_decides_whether_a_popup_is_open() -> None:
+    """A closed GTK popup stays a child window; only IsViewable can take a click."""
+    from e2e.sim.wine import is_viewable, parse_map_state
+
+    assert parse_map_state(VIEWABLE) == "IsViewable"
+    assert parse_map_state(UNMAPPED) == "IsUnMapped"
+    assert parse_map_state("") is None
+    assert is_viewable(VIEWABLE) is True
+    assert is_viewable(UNMAPPED) is False
+
+
+def test_a_listed_but_unmapped_popup_is_not_treated_as_open(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """A leftover popup is what makes a verified click produce nothing."""
+    """The false negative from `5ecc168`: seven closed popups read as still open."""
     driver = create_driver("native", layout=_layout(tmp_path))
-    driver._children_ids = lambda: [1, 99]  # 99 is a menu that never closes
-    monkeypatch.setattr(driver, "_run", lambda *a, **k: None)
-
-    with pytest.raises(DriverError) as error:
-        driver._restore_input_after_menu("2097164", [1])
-
-    message = str(error.value)
-    assert "did not close" in message
-    assert "99" in message
-    assert "no app event" in message
-
-
-def test_focus_must_be_back_on_the_simulator_window(tmp_path: Path, monkeypatch) -> None:
-    driver = create_driver("native", layout=_layout(tmp_path))
-    driver._children_ids = lambda: [1]
+    server = _Windows({99: UNMAPPED, 100: UNMAPPED})
+    driver._children_ids = server.children
+    monkeypatch.setattr(driver, "_run", server.run)
     monkeypatch.setattr(driver, "_focus_window", lambda window: None)
-    monkeypatch.setattr(driver, "_window_focus", lambda: "0")
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
 
-    with pytest.raises(DriverError) as error:
-        driver._restore_input_after_menu("2097164", [1])
+    assert driver._viewable_menu_windows([1]) == []
 
-    assert "does not hold the X input focus" in str(error.value)
-    assert "2097164" in str(error.value)
+    evidence = driver._restore_input_after_menu("2097164", [1])
+    assert "menu closed after 0 Escape(s)" in evidence
 
 
-def test_restoring_input_reports_what_it_did(tmp_path: Path, monkeypatch) -> None:
+def test_a_viewable_menu_is_closed_and_its_state_reported(
+    tmp_path: Path, monkeypatch
+) -> None:
     driver = create_driver("native", layout=_layout(tmp_path))
-    closed = []
-    state = {"children": [1, 99]}
+    server = _Windows({99: VIEWABLE})
+    driver._children_ids = server.children
 
-    def close_menu(*args, **kwargs):  # noqa: ANN001
-        closed.append(args[0])
-        state["children"] = [1]
+    def close(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xdotool":
+            server.states[99] = UNMAPPED
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        return server.run(command, **kwargs)
 
-    driver._children_ids = lambda: state["children"]
-    monkeypatch.setattr(driver, "_run", close_menu)
+    monkeypatch.setattr(driver, "_run", close)
     monkeypatch.setattr(driver, "_focus_window", lambda window: None)
     monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
 
     evidence = driver._restore_input_after_menu("2097164", [1])
 
-    assert closed, "an Escape was sent to close the menu"
-    assert "menu closed" in evidence
-    assert "focus restored" in evidence
+    assert "menu closed after 1 Escape(s)" in evidence
 
 
-def test_the_canary_fails_when_the_app_accepts_no_input(
+def test_a_menu_that_stays_viewable_fails_with_its_map_state(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """No event for DOWN or UP means every later press would be unprovable."""
     driver = create_driver("native", layout=_layout(tmp_path))
-    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
-    monkeypatch.setattr(driver, "events", lambda: [])
-    monkeypatch.setattr(driver, "_children_ids", lambda: [1])
-    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
-    monkeypatch.setattr("e2e.sim.native.INPUT_CANARY_TIMEOUT_S", 0.05)
+    server = _Windows({99: VIEWABLE})  # never changes
+    driver._children_ids = server.children
+    monkeypatch.setattr(driver, "_run", server.run)
 
     with pytest.raises(DriverError) as error:
-        driver._prove_input_after_menu("2097164")
+        driver._restore_input_after_menu("2097164", [1])
 
     message = str(error.value)
-    assert "did not accept input" in message
-    assert "paused app answers nothing" in message
+    assert "still open" in message
+    assert "99" in message
+    assert "unmapped but not yet destroyed" in message
 
 
-def test_the_canary_passes_when_the_highlight_moves(tmp_path: Path, monkeypatch) -> None:
+def test_a_transient_focus_mismatch_is_recorded_not_failed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`press` re-focuses the window, so a mismatch here must not fail the step."""
     driver = create_driver("native", layout=_layout(tmp_path))
-    lines = []
+    server = _Windows({})
+    driver._children_ids = server.children
+    monkeypatch.setattr(driver, "_run", server.run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "0")
 
-    def press(button, count=1, **kwargs):  # noqa: ANN001
-        lines.append(
-            f"E2E:FOCUS;view=HomepageMenu;depth=1;index=1;kind=Frame;"
-            f"label=Text;source=platform"
-        )
+    evidence = driver._restore_input_after_menu("2097164", [1])
 
-    monkeypatch.setattr(driver, "press", press)
-    monkeypatch.setattr(driver, "events", lambda: list(lines))
+    assert "'0'" in evidence
+    assert "re-established on press" in evidence
 
-    evidence = driver._prove_input_after_menu("2097164")
 
-    assert "input restored" in evidence
-    assert "FOCUS" in evidence
-    # DOWN and UP both ran, so the highlight returns to where it started.
-    assert evidence.count("FOCUS") == 2
+def test_press_diagnostics_name_viewable_windows_and_focus(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A failed press must say whether something covers the click point."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._window = "2097164"
+    server = _Windows({99: VIEWABLE, 100: UNMAPPED})
+    driver._children_ids = server.children
+    monkeypatch.setattr(driver, "_run", server.run)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+
+    text = driver.input_diagnostics()
+
+    assert "viewable window(s) besides the simulator: [99]" in text
+    assert "all child windows: 3" in text
+    assert "2097164" in text
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the X bit is not meaningful on Windows")
