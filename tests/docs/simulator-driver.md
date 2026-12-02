@@ -1413,6 +1413,41 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
+### One predicate for both ends of a menu action
+
+Measured at `7078b94`: both scenarios got through the menu and the transition and
+then failed in the **exit** guard, naming the simulator's own windows:
+
+```text
+FAILED step 4 (connection): the menu this action opened is still viewable:
+  window(s) [4194318, 4194412, 4194566] after 3 Escape(s)
+FAILED step 4: window(s) [4194318, 4194412, 4194720] ...
+FAILED step 4: window(s) [4194318, 4194412, 4194874] ...
+```
+
+`4194318` and `4194412` are the ids the readiness snapshot recorded as permanent,
+so the exclusion applied at entry but not at exit: the exit check compared against
+a baseline that had already been filtered, and the filtered-out windows came back
+as "not in the baseline". The third id differs in every run (`4194566`, `4194720`,
+`4194874`), which rules out fixing this with an id list: one of the simulator's own
+children is recreated during the session, so **identity cannot distinguish it from a
+popup**.
+
+What distinguishes them is the baseline each action takes for itself. "Opened by
+this action" now means *viewable now and not in the viewable set recorded
+immediately before this action sent a key* - the same predicate at entry and at
+exit, which excludes the simulator's children, any recreated child and any leftover
+popup by construction. The startup snapshot remains only for the log and for the
+entry check when no action baseline exists yet. Both ends log symmetrically:
+
+```text
+menu baseline (before WiFi -> Connected): 16 child window(s), 3 popup(s) closed after 1 Escape(s)
+menu exit: 5 child window(s), 3 in baseline, 1 opened by this action [5000001], closed after 1 Escape(s)
+```
+
+so a failure now says at a glance whether it is a real leak or a baseline mistake -
+the distinction three rounds of this bug turned on.
+
 ### The leak guard must know the simulator's own windows
 
 Measured at `17d4fec`: the clean-state guard failed **step 0 of every scenario**.
@@ -1928,10 +1963,12 @@ openbox active, both legs of `connection-ble-offline` opened on the first tap
 attempt (`menu opened by tap on attempt 1: viewable window(s) [4205406]`) and the
 transition was observed; minutes earlier without a WM the same scenario failed
 all three attempts with no new window. `connection-ble-wifi` then passed twice at
-`2e1e52e`. The click lever exists as the fallback and was not needed. What remains
-open is the three harness bugs those runs exposed - a reused popup counted as
-closed, a canvas that moved between captures, and popups leaking between
-scenarios plus a mixed coordinate frame - all fixed since, none measured yet.
+`2e1e52e`, and both scenarios reached the menu and the transition at `7078b94`.
+The click lever exists as the fallback and was not needed. What remains open is the
+guard bookkeeping those runs exposed - reused popups, a moving canvas, leftover
+popups between scenarios, a mixed coordinate frame, and permanent windows mistaken
+for menus at both ends of an action - all fixed since, and the exit predicate is the
+last of them.
 
 These were written and unit-tested without a Linux host, so none of them has
 executed yet. They are the gate before `native` replaces `wine`, in this order:

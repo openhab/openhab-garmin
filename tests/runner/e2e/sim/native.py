@@ -1149,17 +1149,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         self._focus_window(window)
         # Clean at entry: a popup left by an earlier scenario makes the first
         # action of this one look like an app failure (measured at `2e1e52e`).
-        evidence = [self._ensure_clean_menu_state(window, where="connection start")]
-        # Baseline for the open/close checks: the **viewable** windows at this
-        # point, which the line above has just proved empty. Identity is not
-        # enough - a GTK popup that was closed earlier in the session is reused
-        # rather than destroyed, so "a child window that did not exist before" is
-        # the wrong question. What matters is a window that was not viewable
-        # before and is viewable now.
-        baseline = self._menu_baseline()
+        start_line, baseline = self._ensure_clean_menu_state(
+            window, where="connection start"
+        )
+        evidence = [start_line]
         evidence.extend(
-            self._drive_menu(window, selection, baseline)
-            for selection in connection_menu_selections(mode)
+            self._drive_menu(window, selection) for selection in connection_menu_selections(mode)
         )
         evidence.append(self._restore_input_after_menu(window, baseline))
         summary = "; ".join(evidence)
@@ -1170,18 +1165,19 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
         return summary
 
-    def _drive_menu(self, window: str, selection, baseline: Sequence[int]) -> str:
+    def _drive_menu(self, window: str, selection) -> str:
         """Open the menu, activate one item, and close the menu again.
 
-        Each step is evidence-gated: the accelerator is retried until a viewable
-        popup appears (or ``MENU_OPEN_ATTEMPTS`` is spent), and the popup is
-        closed and re-checked afterwards. Nothing is sent into a menu that is not
-        open, so a menu that fails to open fails this call instead of leaving a
-        stale arrow sequence behind.
+        Each action takes **its own** baseline immediately before it sends a key,
+        and that baseline is what the exit check compares against. One predicate
+        for both ends means the simulator's own children - one of which is
+        recreated with a new id every run - cannot be mistaken for a menu either
+        way: measured at `7078b94`, the exit guard named the permanent windows
+        because the baseline it used had already been filtered.
         """
         keys = menu_key_plan(selection)
         mnemonic, arrows = keys[0], keys[1:]
-        entry = self._ensure_clean_menu_state(
+        entry, baseline = self._ensure_clean_menu_state(
             window, where=f"before {selection.describe()}"
         )
         opened_by, attempts = self._open_menu(window, baseline, mnemonic)
@@ -1450,35 +1446,45 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return []
 
     def _close_menu_windows(self, window: str, baseline: Sequence[int]) -> str:
-        """Close any menu window **this action** opened, and say how it went.
+        """Close the menu windows **this action** opened, and say how it went.
 
-        A popup that was viewable before the action is not this action's; the
-        entry cleanup is responsible for those. One that is still viewable after
-        the arrows is this action's leak, and it fails here rather than breaking a
-        later scenario: at `2e1e52e` three leftover popups made the *next*
-        scenario's first menu action look like an app failure.
+        "Opened by this action" means *viewable now and not in the baseline this
+        action took immediately before it sent a key*. That is the one predicate
+        both ends of an action use, so the simulator's own (recreated) children and
+        any pre-existing popup are excluded by construction: measured at `7078b94`,
+        the exit guard reported the permanent windows because the baseline it was
+        compared against was already filtered - the same bug as the entry guard,
+        one function further along, and an id list could not have fixed it because
+        one permanent window is recreated with a new id each run.
         """
         closed = 0
-        leftovers = self._viewable_menu_windows(baseline, quiet=True)
-        while leftovers and closed < MENU_CLOSE_ATTEMPTS:
+        opened = self._viewable_menu_windows(baseline, quiet=True)
+        while opened and closed < MENU_CLOSE_ATTEMPTS:
             closed += 1
             self._focus_window(window)
             self._run(xdotool_key_command("Escape", 1), action="close the menu")
             deadline = time.monotonic() + MENU_CLOSE_TIMEOUT_S
             while time.monotonic() < deadline:
-                leftovers = self._viewable_menu_windows(baseline, quiet=True)
-                if not leftovers:
+                opened = self._viewable_menu_windows(baseline, quiet=True)
+                if not opened:
                     break
                 time.sleep(0.1)
-        if leftovers:
+        line = (
+            f"menu exit: {len(self._children_ids())} child window(s), "
+            f"{len(baseline)} in baseline, {len(opened)} opened by this action "
+            f"{opened or ''}, closed after {closed} Escape(s)"
+        ).replace(" ,", ",")
+        if opened:
+            self._record(line)
             raise DriverError(
                 "the menu this action opened is still viewable: window(s) "
-                f"{leftovers} after {closed} Escape(s).\n"
+                f"{opened} after {closed} Escape(s).\n{line}\n"
                 "A viewable popup sits over the device canvas and takes the "
                 "keyboard, so the next selection could not be made and the next "
                 "scenario would inherit it. Windows that are listed but not "
                 "viewable are unmapped and awaiting destruction, which is normal."
             )
+        self._record(line)
         return f"menu closed after {closed} Escape(s)"
 
     # -- input after the simulator's own menu ------------------------------
@@ -1609,16 +1615,15 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
 
     def _menu_baseline(self) -> List[int]:
-        """The windows that are **viewable** right now, excluding the simulator.
+        """Every viewable window besides the simulator's own, permanent ones included.
 
-        The menu checks ask "what became viewable", not "what is new". Measured on
-        the VM at `a2d0523`: with the WM active, `connection-ble-wifi` logged
-        `16 child window(s), 0 new (none), viewable new: none` for a menu that had
-        opened - the popups were left over from earlier openings in the same
-        session and reused, so a child-window difference saw nothing. That made
-        the verdict depend on how many menus the session had already driven.
+        This is the raw set an action is measured against, not the set of popups:
+        "opened by this action" is *viewable now and not in this baseline*, which
+        excludes the simulator's children and any pre-existing popup without
+        needing to tell them apart by identity - the simulator recreates one of its
+        children with a new id each run (measured at `7078b94`).
         """
-        return self._all_viewable_popups()
+        return self._viewable_children()
 
     def _viewable_children(self) -> List[int]:
         """Every viewable child window, excluding the simulator's own window."""
@@ -1662,7 +1667,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return [w for w in self._viewable_children() if w not in permanent]
 
     def _escape_until_no_viewable(self, window: str) -> Tuple[int, List[int]]:
-        """Send ``Escape`` until nothing viewable is left; return tries and rest."""
+        """Send ``Escape`` until no **popup** is viewable; return tries and rest.
+
+        Only popups: the simulator's own children cannot be closed and must not be
+        pressed at.
+        """
         closed = 0
         leftovers = self._all_viewable_popups()
         while leftovers and closed < MENU_CLOSE_ATTEMPTS:
@@ -1677,8 +1686,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 time.sleep(0.1)
         return closed, leftovers
 
-    def _ensure_clean_menu_state(self, window: str, *, where: str) -> str:
-        """Close every viewable non-simulator window before a menu action.
+    def _ensure_clean_menu_state(
+        self, window: str, *, where: str
+    ) -> Tuple[str, List[int]]:
+        """Close real popups before a menu action, and return its baseline.
 
         Measured on the VM at `2e1e52e`: `connection-ble-offline` started with
         **three** viewable popups left by the scenario before it, in the same
@@ -1687,17 +1698,21 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         failure reported `0 newly viewable` and `Settings at not found` for a
         simulator that simply already had a menu open.
 
-        Closing at *entry* is the fix: the popup may have been left by something
-        else, so "close the popup I opened" cannot be the only cleanup. Closing at
-        exit is guarded separately, because a menu this driver opened and left open
-        is a defect in this action even if the app's mode changed.
+        Each action therefore enters clean and carries **its own** baseline - the
+        raw viewable set taken immediately before it sends a key. Both ends of the
+        action then use one predicate, so the simulator's own children (one of
+        which is recreated with a new id every run) and any leftover popup are
+        excluded by construction rather than by an id list.
+
+        Returns the log line and that baseline.
         """
         children = len(self._children_ids())
-        before = self._all_viewable_popups()
-        if not before:
+        baseline = self._menu_baseline()
+        popups = [w for w in baseline if w not in set(self._permanent_windows or [])]
+        if not popups:
             line = f"menu baseline ({where}): {children} child window(s), 0 viewable"
             self._record(line)
-            return line
+            return line, baseline
         closed, leftovers = self._escape_until_no_viewable(window)
         if leftovers:
             raise DriverError(
@@ -1711,10 +1726,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
         line = (
             f"menu baseline ({where}): {children} child window(s), "
-            f"{len(before)} viewable, all closed after {closed} Escape(s)"
+            f"{len(popups)} popup(s) closed after {closed} Escape(s)"
         )
         self._record(line)
-        return line
+        return line, self._menu_baseline()
 
     def _map_state(self, window: int) -> str:
         """``xwininfo -id <id> -stats`` for one window, or ``""``."""

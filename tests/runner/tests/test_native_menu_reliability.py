@@ -430,11 +430,11 @@ def test_a_leaked_popup_is_closed_before_the_next_action(
     """
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)
 
-    line = driver._ensure_clean_menu_state("1", where="connection start")
+    line, baseline = driver._ensure_clean_menu_state("1", where="connection start")
 
-    assert "3 viewable" in line
-    assert "all closed after 1 Escape(s)" in line
+    assert "3 popup(s) closed after 1 Escape(s)" in line
     assert driver._all_viewable_popups() == []
+    assert baseline == [], "the baseline is the state the action starts from"
     assert "menu baseline (connection start)" in (
         tmp_path / "driver.log"
     ).read_text(encoding="utf-8")
@@ -561,6 +561,67 @@ def test_a_mouse_press_outside_the_window_names_the_keysym_override(
     assert "E2E_WINE_KEY_ENTER" in message or "with a keysym" in message
 
 
+def test_the_exit_guard_names_only_the_window_this_action_opened(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `7078b94`: the exit guard named the permanent windows.
+
+    Baseline `[4194318, 4194412]` plus a recreated window (`4194720`), and the
+    action opens `5000001`. Only the new one may be blamed — one id list could not
+    fix this, because one permanent window is recreated with a new id every run.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    baseline = [4194318, 4194412, 4194720]
+    opened = 5000001
+    driver._children_ids = lambda: [1] + baseline + [opened]
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            return _Completed(0, VIEWABLE)  # nothing ever closes
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr("e2e.sim.native.MENU_CLOSE_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+
+    with pytest.raises(DriverError) as error:
+        driver._close_menu_windows("1", baseline)
+
+    message = str(error.value)
+    assert f"[{opened}]" in message
+    for permanent in baseline:
+        assert f"[{permanent}]" not in message, "a baseline window was blamed"
+    assert "menu exit: 5 child window(s), 3 in baseline, 1 opened by this action" in message
+
+
+def test_an_unchanged_visible_set_passes_the_exit_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The set at exit equals the baseline plus the recreated window: no leak."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    baseline = [4194318, 4194412, 4194720]
+    driver._children_ids = lambda: [1] + baseline
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xwininfo":
+            return _Completed(0, VIEWABLE)
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+
+    result = driver._close_menu_windows("1", baseline)
+
+    assert result == "menu closed after 0 Escape(s)"
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "menu exit: 4 child window(s), 3 in baseline, 0 opened by this action" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)
@@ -682,10 +743,12 @@ def test_the_simulators_own_children_are_not_leaked_popups(
     assert "3 permanent viewable child(ren) [4194318, 4194412, 4194566]" in line
     assert driver._all_viewable_popups() == []
 
-    # And the clean-state guard passes instead of failing the launch.
-    clean = driver._ensure_clean_menu_state("1", where="simulator start")
+    # And the clean-state guard passes instead of failing the launch, handing
+    # back the baseline the exit check will compare against.
+    clean, baseline = driver._ensure_clean_menu_state("1", where="simulator start")
     assert "0 viewable" in clean
     assert "menu baseline (simulator start): 4 child window(s), 0 viewable" in clean
+    assert baseline == [4194318, 4194412, 4194566]
 
 
 def test_a_real_popup_next_to_the_permanent_windows_is_still_caught(
