@@ -1438,7 +1438,7 @@ press refusal now names the measured canvas and the log lines that report each
 round, so the coordinate in the message is read as a symptom of the canvas rather
 than as a device-definition problem.
 
-### A popup is open when it *becomes viewable*, not when it is new
+### A popup is open when it _becomes viewable_, not when it is new
 
 Measured at `a2d0523` with the WM active, `connection-ble-wifi`:
 
