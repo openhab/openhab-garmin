@@ -1413,6 +1413,44 @@ moved window breaks is the coordinate math (see "One coordinate frame for a
 press"), which is why the window origin is read fresh before every press. Re-capture
 the three goldens only if the window **size** changes.
 
+### The action baseline is frozen, and a covered bar counts as open
+
+Measured at `5ddfe24`: the clean step said `0 viewable` while the baseline handed to
+the retry loop held three windows, so attempt 1 read `3 viewable before, 0 newly
+viewable` and the menu the tap had opened was invisible for the rest of the action -
+the label read then found the strip inked (`1 label run [0-446]`), proving it had
+opened.
+
+Two rules follow, and both are now the code:
+
+- the baseline is **exactly** the set the log line names - the viewable popups after
+  cleaning, normally none - and it is frozen for the rest of the action. Anything
+  viewable outside it is the menu, so a popup arriving after the cleanup is success
+  rather than invisibility, and a leftover popup is closed at entry rather than
+  absorbed.
+- a **covered menu bar** is evidence too. The GTK popup can be drawn into an
+  already-mapped window, in which case no new viewable id appears at all; the strip
+  read (`1 run covering 446/446 columns`) is what changed. `_menu_bar_covered()`
+  turns that into a positive signal, so the open check no longer depends on X window
+  bookkeeping alone.
+
+`_menu_state` now names the baseline it used: `N child window(s), K viewable at
+action baseline [ids], V viewable now, D newly viewable ([ids])`.
+
+### Readiness requires a connection mode
+
+Measured at `5ddfe24`: a launch reported `ready: language=eng mode(s)=['<none>']` and
+**passed** step 0, then failed 60 s later with `no request matching GET
+/rest/sitemaps/...`. An app that never establishes a connection mode never requests
+a sitemap, so that message describes the wrong cause.
+
+Readiness now fails when the scenario requested a mode that maps to `E2E:CONNECTION`
+names and no `CONNECTION` event appeared at all, and says so: which mode was
+requested, that there was no `CONNECTION` event, that the later "no request" would
+misdescribe it, and where to look (the simulator's `BleState`/`WifiState`, the menu
+state under `--driver native`, and the app's console log). The launch fixtures in
+`test_wine_driver.py` now model a real launch by including a `CONNECTION` line.
+
 ### Declared hit areas are in window pixels, not screen pixels
 
 Measured at `e03b878`: `ble-offline` reached the offline-command press and failed

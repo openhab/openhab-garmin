@@ -13,7 +13,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -865,6 +865,7 @@ def test_launch_pages_down_then_selects_on_a_button_device(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
@@ -912,6 +913,7 @@ def test_launch_stops_when_the_app_opens(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
@@ -956,6 +958,7 @@ def test_launch_taps_the_screen_on_a_touch_only_device(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - venu 2")
@@ -2043,6 +2046,7 @@ def test_wait_ready_confirms_the_device_from_the_title(tmp_path: Path) -> None:
     driver = _ready_driver(tmp_path, language="deu")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2056,6 +2060,7 @@ def test_wait_ready_warns_when_the_title_never_names_the_device(
     driver = _ready_driver(tmp_path, language="deu", title="CIQ Simulator")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2070,6 +2075,7 @@ def test_wait_ready_warns_on_a_different_device_title(tmp_path: Path) -> None:
     )
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2085,6 +2091,7 @@ def test_wait_ready_fails_when_the_provisioned_language_is_not_applied(
     driver = _ready_driver(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     with pytest.raises(DriverError) as error:
@@ -2102,6 +2109,7 @@ def test_wait_ready_records_a_probed_index_without_expecting_a_code(
     driver._expect_language = False
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=ita"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2115,6 +2123,7 @@ def test_wait_ready_confirms_the_requested_language_when_it_matches(
     driver = _ready_driver(tmp_path, language="eng")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2148,10 +2157,34 @@ def test_wait_ready_rejects_the_config_error_view_when_a_url_was_seeded(
     assert ENV_SETTINGS_FILE in message
 
 
-def test_wait_ready_allows_a_deliberate_config_error_view(tmp_path: Path) -> None:
+def test_readiness_refuses_an_app_with_no_connection_mode(tmp_path: Path) -> None:
+    """Measured at `5ddfe24`: `mode(s)=['<none>']` passed readiness.
+
+    The scenario then failed 60 s later with "no request matching GET
+    /rest/sitemaps/...", which misdescribes the cause: an app with no connection
+    mode never requests the sitemap. This is the launch defect, named at launch.
+    """
+    driver = _ready_driver(tmp_path, language="eng")
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(5.0)
+
+    message = str(error.value)
+    assert "started with no connection mode" in message
+    assert "no E2E:CONNECTION event at all" in message
+    assert "requested 'ble'" in message
+    assert "no request matching" in message, "it names the misleading later failure"
+
+
+def test_readiness_allows_a_deliberate_config_error_view(tmp_path: Path) -> None:
     driver = _ready_driver(tmp_path, language="eng", url="")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=2"),
     ]
@@ -2612,6 +2645,7 @@ def test_a_language_mismatch_still_launches_the_app_first(
     driver._definition = SimulatorDefinition(display=None, keys=())
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
@@ -2697,6 +2731,7 @@ def test_launch_waits_for_a_dwell_and_a_stable_screen(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     driver._app_started_at = time.monotonic() - 30.0
@@ -2829,6 +2864,7 @@ def test_launch_retries_until_the_app_responds(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     driver._app_started_at = time.monotonic()
@@ -3148,11 +3184,21 @@ def test_key_override_option_sets_the_driver_environment(
     args = parser.parse_args(
         ["contract-test", "--key", "ENTER=Return", "--key", "menu=shift+F10"]
     )
-    monkeypatch.delenv(f"{ENV_KEY_PREFIX}ENTER", raising=False)
-    monkeypatch.delenv(f"{ENV_KEY_PREFIX}MENU", raising=False)
-    assert _apply_key_overrides(args) is None
-    assert os.environ[f"{ENV_KEY_PREFIX}ENTER"] == "Return"
-    assert os.environ[f"{ENV_KEY_PREFIX}MENU"] == "shift+F10"
+    names = (f"{ENV_KEY_PREFIX}ENTER", f"{ENV_KEY_PREFIX}MENU")
+    # `_apply_key_overrides` writes to os.environ, so the values must be put back
+    # explicitly: a leaked E2E_WINE_KEY_ENTER makes every later driver test take
+    # the keyboard path instead of the one it is testing.
+    saved = {name: os.environ.pop(name, None) for name in names}
+    try:
+        assert _apply_key_overrides(args) is None
+        assert os.environ[names[0]] == "Return"
+        assert os.environ[names[1]] == "shift+F10"
+    finally:
+        for name in names:
+            os.environ.pop(name, None)
+        for name, value in saved.items():
+            if value is not None:
+                os.environ[name] = value
 
 
 def test_key_override_option_rejects_bad_input() -> None:

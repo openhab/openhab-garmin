@@ -1942,6 +1942,23 @@ class WineSimulatorDriver(SimulatorDriver):
                 f"{modes} is expected for requested mode {self._mode!r}. The scenario's "
                 "request assertions prove the transition."
             )
+        if expected and not modes:
+            # Measured at `5ddfe24`: a launch reported `mode(s)=['<none>']` and
+            # passed readiness, then failed 60 s later with "no sitemap request" -
+            # a misleading diagnosis, because an app with no connection mode never
+            # asks for one. Readiness is the right place to stop: the run cannot
+            # mean anything from here.
+            raise DriverError(
+                f"the app started with no connection mode: no E2E:CONNECTION event "
+                f"at all, but the scenario requested {self._mode!r} "
+                f"(expected {list(expected)}).\n"
+                "An app that never establishes a mode never requests the sitemap, so "
+                "the scenario would fail later as `no request matching …`, which "
+                "misdescribes the cause.\n"
+                "Check the simulator's connection keys for this launch "
+                f"(`BleState`/`WifiState` in the ini, or the menu state under "
+                f"`--driver native`) and the app's own log at {self.console_log}."
+            )
         self._record_device_title()
         self._verify_window_geometry()
         if language_error:

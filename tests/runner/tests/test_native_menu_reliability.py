@@ -256,7 +256,7 @@ def test_a_strip_without_labels_names_the_escape_hatches(
     message = str(error.value)
     assert "could not find the Settings label" in message
     assert "E2E_NATIVE_SETTINGS_POINT=x,y" in message
-    assert "menu-bar-strip.png" in message
+    assert "A strip that is one wide run is a popup covering the bar" in message
 
 
 def test_the_click_variant_is_part_of_the_rotation() -> None:
@@ -515,6 +515,11 @@ def _mouse_press_driver(
     monkeypatch.setattr(driver, "_run", run)
     monkeypatch.setattr(driver, "_focus_window", lambda window: None)
     monkeypatch.setattr(driver, "_move_verified", lambda *a, **k: None)
+    # The press path chooses the keyboard when an override exists for the button,
+    # so the test states that it wants the mouse path.
+    from e2e.sim.wine import ENV_KEY_PREFIX as _KEY_PREFIX
+
+    monkeypatch.delenv(f"{_KEY_PREFIX}ENTER", raising=False)
     monkeypatch.setenv("E2E_NATIVE_SETTINGS_POINT", "")
     return driver, commands
 
@@ -722,6 +727,96 @@ def test_an_already_open_menu_before_attempt_2_is_accepted(
     assert "menu was already open before attempt 2" in log
 
 
+def test_a_popup_arriving_before_the_first_key_counts_as_opened(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `5ddfe24`: the clean step said `0 viewable`, attempt 1 said `3`.
+
+    The baseline handed to the loop was not the one the log line named, so the menu
+    the tap opened was invisible for the rest of the action. The baseline is now
+    exactly the set the log names and is frozen there: anything viewable outside it
+    is the menu.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    popup_ids = [4194566, 4194720, 4194874]
+    state = {"open": False}
+
+    def children():  # noqa: ANN202
+        return [1, 4194318, 4194412] + (popup_ids if state["open"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[0] == "xdotool" and "key" in command and "alt" in " ".join(command):
+            # The accelerator opens the menu; the popup is viewable by the time the
+            # first check runs, and no Escape has been sent yet.
+            state["open"] = True
+        if command[0] == "xwininfo":
+            window = int(command[2])
+            return _Completed(
+                0, VIEWABLE if window in popup_ids and state["open"] else ""
+            )
+        return _Completed(0, "")
+
+    driver._children_ids = children
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+    driver._permanent_windows = [4194318, 4194412]
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+    monkeypatch.setattr(driver, "_menu_bar_covered", lambda window: False)
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+
+    entry, baseline = driver._ensure_clean_menu_state("2097164", where="test")
+
+    assert baseline == [], "the clean baseline holds no popups"
+    assert "0 viewable at action baseline" in entry
+
+    variant, attempt = driver._open_menu("2097164", baseline, "alt+s")
+
+    assert variant == "tap"
+    assert attempt == 1
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "menu opened by tap on attempt 1" in log
+    assert "viewable window(s) [4194566, 4194720, 4194874]" in log, (
+        "all three popups count against the frozen baseline"
+    )
+    assert "the menu did not open" not in log
+
+
+def test_a_menu_drawn_into_an_existing_window_is_seen_by_the_covered_bar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `5ddfe24`: no new window id, but `[0-446]` on the strip.
+
+    The GTK popup was drawn into an already-mapped window, so the id difference saw
+    nothing while the label read found the bar covered. The strip is that evidence.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._children_ids = lambda: [1, 4194318, 4194412]
+    driver._window = "1"
+    driver._log_path = tmp_path / "driver.log"
+    monkeypatch.setattr(driver, "_run", lambda command, **kwargs: _Completed(0, ""))
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr(driver, "_active_window", lambda: "0x0")
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+    monkeypatch.setattr(driver, "_menu_bar_covered", lambda window: True)
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+
+    variant, attempt = driver._open_menu("2097164", [], "alt+s")
+
+    assert variant == "tap"
+    assert attempt == 1
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "the menu bar is covered although no new window id appeared" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)
@@ -869,11 +964,12 @@ def test_the_simulators_own_children_are_not_leaked_popups(
     assert driver._all_viewable_popups() == []
 
     # And the clean-state guard passes instead of failing the launch, handing
-    # back the baseline the exit check will compare against.
+    # back the popup baseline the exit check will compare against: empty, because
+    # the simulator's own children are not popups.
     clean, baseline = driver._ensure_clean_menu_state("1", where="simulator start")
-    assert "0 viewable" in clean
-    assert "menu baseline (simulator start): 4 child window(s), 0 viewable" in clean
-    assert baseline == [4194318, 4194412, 4194566]
+    assert "0 viewable at action baseline" in clean
+    assert "menu baseline (simulator start): 4 child window(s), " in clean
+    assert baseline == []
 
 
 def test_a_real_popup_next_to_the_permanent_windows_is_still_caught(

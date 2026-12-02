@@ -1259,6 +1259,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 # One last look before deciding: the poll may have ended a
                 # rasterisation step short of the window being mapped.
                 opened = self._viewable_menu_windows(baseline)
+            if not opened and self._menu_bar_covered(window):
+                # No new viewable id, but the bar is covered: measured at
+                # `5ddfe24`, the menu was drawn into an already-mapped window.
+                opened = self._all_viewable_popups() or [-1]
+                self._record(
+                    "the menu bar is covered although no new window id appeared; "
+                    "treating the menu as open"
+                )
             if opened:
                 self._record(
                     f"menu opened by {variant} on attempt {attempt}: "
@@ -1315,43 +1323,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             action=f"click the Settings label at {x},{y}",
         )
 
-    def _menu_bar_point(self, window: str) -> Tuple[int, int]:
-        """The ``Settings`` label centre in window coordinates.
+    def _menu_bar_runs(self, window: str) -> Tuple[List[Tuple[int, int]], int, int]:
+        """The menu bar's ink runs, the strip width and its height.
 
-        The menu bar is the window's top strip and its labels are the only ink
-        there, so the strip is split into column runs and the measured label
-        order (``File``, ``Settings``, ...) picks the second. The point is
-        therefore a function of the capture, not of a hard-coded offset, and the
-        runs are logged so a wrong strip is diagnosable.
-
-        A viewable popup is refused outright: the strip would be the popup, not
-        the menu bar, and that reads as `1 label run [0-446]` - a fully inked
-        strip that looks like a reader bug rather than an open menu (measured at
-        `2e1e52e`).
+        The strip is the window's top ``MENU_BAR_HEIGHT`` rows; its labels are the
+        only ink there, so the runs are the labels - unless a popup covers the bar,
+        in which case the strip is inked edge to edge.
         """
-        open_popups = self._all_viewable_popups()
-        if open_popups:
-            raise DriverError(
-                f"cannot read the menu bar: a popup is already open "
-                f"({open_popups} are viewable), so the top strip is the popup and "
-                "not the menu bar.\n"
-                "This is not a reader failure: close the popup first. The menu "
-                "actions do that at entry with bounded Escape presses, so reaching "
-                "here means the popup survived them."
-            )
-        pinned = os.environ.get(ENV_NATIVE_SETTINGS_POINT, "").strip()
-        if pinned:
-            parsed = parse_point(pinned)
-            if parsed is None:
-                raise DriverError(
-                    f"{ENV_NATIVE_SETTINGS_POINT}={pinned!r} is not 'x,y'"
-                )
-            self._record(
-                f"Settings label pinned by {ENV_NATIVE_SETTINGS_POINT} at "
-                f"{parsed[0]},{parsed[1]}"
-            )
-            return parsed
-
         height = MENU_BAR_HEIGHT
         override = os.environ.get(ENV_NATIVE_MENU_BAR_HEIGHT, "").strip()
         if override:
@@ -1403,22 +1381,86 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             action="pixel dump of the menu bar",
         )
         pixels = parse_pixel_dump(dump.stdout or "")
-        runs = ink_runs(pixels, rect.width, height)
+        return ink_runs(pixels, rect.width, height), rect.width, height
+
+    def _menu_bar_covered(self, window: str) -> bool:
+        """True when the menu bar is covered, i.e. a popup is open over it.
+
+        Measured at `5ddfe24`: after the accelerator had evidently opened the menu
+        (the app reported the new mode) the strip read `1 label run [0-446]` - inked
+        edge to edge - while no new window id appeared. The GTK popup is drawn into
+        an already-mapped window there, so a viewable-id difference cannot be the
+        only evidence that the menu is open. A strip that is one wide run instead of
+        the measured six labels *is* that evidence, and it costs one capture.
+        """
+        try:
+            runs, width, height = self._menu_bar_runs(window)
+        except DriverError as error:
+            self._record(f"note: could not read the menu bar ({error})")
+            return False
+        inked = sum(end - start for start, end in runs)
+        covered = bool(runs) and len(runs) <= 2 and width > 0 and inked >= 0.9 * width
+        self._record(
+            f"menu bar strip: {len(runs)} run(s) covering {inked}/{width} "
+            f"column(s) over {height} row(s) -> "
+            f"{'covered (a popup is over the bar)' if covered else 'labels visible'}"
+        )
+        return covered
+
+    def _menu_bar_point(self, window: str) -> Tuple[int, int]:
+        """The ``Settings`` label centre in window coordinates.
+
+        The menu bar is the window's top strip and its labels are the only ink
+        there, so the strip is split into column runs and the measured label
+        order (``File``, ``Settings``, ...) picks the second. The point is
+        therefore a function of the capture, not of a hard-coded offset, and the
+        runs are logged so a wrong strip is diagnosable.
+
+        A viewable popup is refused outright: the strip would be the popup, not
+        the menu bar, and that reads as `1 label run [0-446]` - a fully inked
+        strip that looks like a reader bug rather than an open menu (measured at
+        `2e1e52e`).
+        """
+        open_popups = self._all_viewable_popups()
+        if open_popups:
+            raise DriverError(
+                f"cannot read the menu bar: a popup is already open "
+                f"({open_popups} are viewable), so the top strip is the popup and "
+                "not the menu bar.\n"
+                "This is not a reader failure: close the popup first. The menu "
+                "actions do that at entry with bounded Escape presses, so reaching "
+                "here means the popup survived them."
+            )
+        pinned = os.environ.get(ENV_NATIVE_SETTINGS_POINT, "").strip()
+        if pinned:
+            parsed = parse_point(pinned)
+            if parsed is None:
+                raise DriverError(
+                    f"{ENV_NATIVE_SETTINGS_POINT}={pinned!r} is not 'x,y'"
+                )
+            self._record(
+                f"Settings label pinned by {ENV_NATIVE_SETTINGS_POINT} at "
+                f"{parsed[0]},{parsed[1]}"
+            )
+            return parsed
+
+        runs, width, height = self._menu_bar_runs(window)
         point = settings_point(runs, height)
         self._record(
-            f"menu bar (top {height} row(s) of the {rect.width}x{rect.height} "
-            f"window): {len(runs)} label run(s) [{describe_runs(runs)}] -> "
-            f"Settings at {point if point else 'not found'}; strip kept at {strip}"
+            f"menu bar (top {height} row(s) of the {width}-wide window): "
+            f"{len(runs)} label run(s) [{describe_runs(runs)}] -> "
+            f"Settings at {point if point else 'not found'}"
         )
         if point is None:
             raise DriverError(
                 f"could not find the Settings label in the top {height} row(s) of "
                 f"the simulator window: {len(runs)} label run(s) "
                 f"[{describe_runs(runs)}], and the measured menu bar has "
-                "File, Settings, Simulation, Data Fields, adb Connection, Help.\n"
-                f"The strip is kept at {strip}. Pin the label with "
-                f"{ENV_NATIVE_SETTINGS_POINT}=x,y or the strip height with "
-                f"{ENV_NATIVE_MENU_BAR_HEIGHT}=<rows>."
+                "File, Settings, Simulation, Data Fields, adb Connection, Help. "
+                "A strip that is one wide run is a popup covering the bar, not a "
+                "reader failure.\n"
+                f"Pin the label with {ENV_NATIVE_SETTINGS_POINT}=x,y or the strip "
+                f"height with {ENV_NATIVE_MENU_BAR_HEIGHT}=<rows>."
             )
         return point
 
@@ -1461,8 +1503,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         viewable = self._viewable_menu_windows(baseline, quiet=True)
         return (
             f"{len(self._children_ids())} child window(s), "
-            f"{len(baseline)} viewable before, {len(viewable)} newly viewable "
-            f"({viewable or 'none'}), "
+            f"{len(baseline)} viewable at action baseline {list(baseline) or ''}, "
+            f"{len(self._all_viewable_popups())} viewable now, "
+            f"{len(viewable)} newly viewable ({viewable or 'none'}), "
             f"active window {self._active_window()}, window manager "
             f"{self._window_manager() or 'none'}"
         )
@@ -1692,15 +1735,16 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
 
     def _menu_baseline(self) -> List[int]:
-        """Every viewable window besides the simulator's own, permanent ones included.
+        """Viewable **popups** right now: everywhere the simulator's children are not.
 
-        This is the raw set an action is measured against, not the set of popups:
-        "opened by this action" is *viewable now and not in this baseline*, which
-        excludes the simulator's children and any pre-existing popup without
-        needing to tell them apart by identity - the simulator recreates one of its
-        children with a new id each run (measured at `7078b94`).
+        This is the set an action is measured against, and it is what the log calls
+        "the action baseline". The simulator's own children are excluded here rather
+        than by an id list at each call site, because one of them is recreated with a
+        new id every run (measured at `7078b94`) and, measured at `5ddfe24`, the GTK
+        menu can be *drawn into an already-mapped window* - so a viewable-id
+        difference is not always what changes when the menu opens.
         """
-        return self._viewable_children()
+        return self._all_viewable_popups()
 
     def _viewable_children(self) -> List[int]:
         """Every viewable child window, excluding the simulator's own window."""
@@ -1781,15 +1825,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         which is recreated with a new id every run) and any leftover popup are
         excluded by construction rather than by an id list.
 
-        Returns the log line and that baseline.
+        Returns the log line and that baseline. The baseline is exactly the set
+        the log names, and it is frozen: nothing is added to it for the rest of the
+        action, so a popup that arrives after the cleanup is seen as opened rather
+        than absorbed (measured at `5ddfe24`: the clean line said `0 viewable` while
+        the baseline handed to the retry loop held three windows, and the menu the
+        tap had opened was invisible for the rest of the action).
         """
         children = len(self._children_ids())
-        baseline = self._menu_baseline()
-        popups = [w for w in baseline if w not in set(self._permanent_windows or [])]
+        popups = self._menu_baseline()
         if not popups:
-            line = f"menu baseline ({where}): {children} child window(s), 0 viewable"
+            line = (
+                f"menu baseline ({where}): {children} child window(s), "
+                "0 viewable at action baseline"
+            )
             self._record(line)
-            return line, baseline
+            return line, []
         closed, leftovers = self._escape_until_no_viewable(window)
         if leftovers:
             raise DriverError(
@@ -1801,12 +1852,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 "non-simulator window at the start of each menu action and after "
                 "each one; these survived, so something else is holding input."
             )
+        remaining = self._menu_baseline()
         line = (
             f"menu baseline ({where}): {children} child window(s), "
-            f"{len(popups)} popup(s) closed after {closed} Escape(s)"
-        )
+            f"{len(popups)} popup(s) closed after {closed} Escape(s); "
+            f"{len(remaining)} viewable at action baseline {remaining or ''}"
+        ).replace(" ;", ";")
         self._record(line)
-        return line, self._menu_baseline()
+        return line, remaining
 
     def _map_state(self, window: int) -> str:
         """``xwininfo -id <id> -stats`` for one window, or ``""``."""
@@ -1828,17 +1881,16 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         closed. ``xwininfo -id <id> -stats`` reports the map state, and only
         ``IsViewable`` can receive a click.
 
-        The comparison is against the *viewable* set, not the child list, because
-        the simulator reuses its popups: a window that already exists but was
-        unmapped is exactly as open as a newly created one, and treating it as
-        closed made the verdict depend on earlier menus in the same session.
+        The comparison is against the **popup** baseline, and the simulator's own
+        children are excluded by :meth:`_all_viewable_popups`, so a recreated
+        permanent window can never be blamed for a leak and a leftover popup is
+        closed at entry rather than absorbed into the baseline.
         """
-        simulator = str(getattr(self, "_window", "") or "")
         baseline_ids = set(baseline)
         candidates = [
             window
-            for window in self._children_ids()
-            if str(window) != simulator and window not in baseline_ids
+            for window in self._all_viewable_popups()
+            if window not in baseline_ids
         ]
         open_windows: List[int] = []
         for window in candidates:
