@@ -363,12 +363,39 @@ def write_resource_override(
     try:
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / "settings.xml"
-        target.write_text(
-            render_settings_xml(text, properties, environ=environ), encoding="utf-8"
-        )
+        rendered = render_settings_xml(text, properties, environ=environ)
+        target.write_text(rendered, encoding="utf-8")
     except OSError as error:
         raise JungleError(f"cannot write the settings override in {directory}: {error}") from None
+    _verify_harness_properties(target.read_text(encoding="utf-8"), properties, environ)
     return target
+
+
+def _verify_harness_properties(
+    rendered: str,
+    properties: Mapping[str, Any],
+    environ: Optional[Mapping[str, str]],
+) -> None:
+    """Assert the written override really carries every requested harness value.
+
+    ``monkeyc``'s settings JSON mirrors the user-visible settings, so a
+    harness-only property (which deliberately has no ``<setting>``) cannot be
+    verified there. This checks the file the compiler actually reads back.
+    """
+    problems = []
+    for name, value in properties.items():
+        if name not in HARNESS_ONLY_PROPERTIES:
+            continue
+        declared_type = _HARNESS_XML_TYPES[HARNESS_ONLY_PROPERTIES[name]]
+        expected = _xml_value(resolve_tokens(value, environ), declared_type)
+        element = f'<property id="{name}" type="{declared_type}">{expected}</property>'
+        if element not in rendered:
+            problems.append(f"{name}: expected {element!r} in the override")
+    if problems:
+        raise JungleError(
+            "the generated settings override does not carry the harness-only "
+            "properties:\n  " + "\n  ".join(problems)
+        )
 
 
 def _variable_values(lines: Sequence[str]) -> dict:

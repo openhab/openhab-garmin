@@ -295,6 +295,70 @@ def test_build_asserts_the_compiled_settings(
     assert "resource-override-fenix7" in generated["fenix7.resourcePath"]
 
 
+def test_a_harness_property_missing_from_the_settings_json_still_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The VM failure from #439: the override has it, monkeyc's JSON does not.
+
+    The settings JSON mirrors the user-visible ``<setting>`` entries, and the
+    debug property deliberately has none. The build must not require it there.
+    """
+    scenario = find_scenario("regression/http-503-recovery")
+    settings = scenario_settings(scenario, shim_url="http://shim.invalid:8080")
+    assert settings.properties["e2eSitemapAgeOffsetSeconds"] == -60
+
+    document = {
+        "properties": [
+            {"id": "url_0", "type": "string", "defaultValue": settings.properties["url_0"]},
+            {
+                "id": "sitemap_0",
+                "type": "string",
+                "defaultValue": settings.properties["sitemap_0"],
+            },
+        ]
+    }
+    captured: dict = {}
+    _fake_monkeyc(monkeypatch, captured, settings_document=document)
+
+    result = build_prg(_layout(tmp_path), "fenix7", tmp_path / "out", settings=settings)
+
+    assert result.settings_values["url_0"] == settings.properties["url_0"]
+    generated = _properties(result.jungle)
+    override = Path(
+        next(
+            entry
+            for entry in generated["fenix7.resourcePath"].split(";")
+            if "resource-override-fenix7" in entry
+        )
+    )
+    assert (
+        '<property id="e2eSitemapAgeOffsetSeconds" type="number">-60</property>'
+        in (override / "settings.xml").read_text(encoding="utf-8")
+    )
+
+
+def test_a_scenario_without_the_offset_needs_no_harness_entry() -> None:
+    scenario = find_scenario("regression/empty-response")
+    settings = scenario_settings(scenario, shim_url="http://shim.invalid:8080")
+    assert "e2eSitemapAgeOffsetSeconds" not in settings.properties
+
+    source = (repo_root() / "resources" / "settings" / "settings.xml").read_text(
+        encoding="utf-8"
+    )
+    rendered = render_settings_xml(source, settings.properties)
+    assert "e2eSitemapAgeOffsetSeconds" not in rendered
+
+
+def test_the_written_override_carries_the_harness_value(tmp_path: Path) -> None:
+    target = write_resource_override(
+        tmp_path / "override", {"e2eSitemapAgeOffsetSeconds": 60}
+    )
+    assert (
+        '<property id="e2eSitemapAgeOffsetSeconds" type="number">60</property>'
+        in target.read_text(encoding="utf-8")
+    )
+
+
 def test_scenario_settings_let_the_scenario_choose_its_sitemap() -> None:
     """The fixture supplies behaviour; the scenario and the harness supply the page and URL."""
     scenario = find_scenario("regression/unsupported-widget")

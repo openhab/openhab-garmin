@@ -348,21 +348,11 @@ def verify_compiled_settings(
             problems.append(
                 f"{name}: compiled {values[name]!r} but the build requested {requested!r}"
             )
-    # Harness-only properties are injected into the override by
-    # render_settings_xml, so a real build must show the requested value too.
-    for name in HARNESS_ONLY_PROPERTIES:
-        requested = settings.properties.get(name)
-        if requested is None:
-            continue
-        if name not in values:
-            problems.append(
-                f"{name}: missing from {path.name} (harness-only property was not "
-                "injected into the settings override)"
-            )
-        elif str(values[name]) != str(requested):
-            problems.append(
-                f"{name}: compiled {values[name]!r} but the build requested {requested!r}"
-            )
+    # Harness-only properties are deliberately not checked here. monkeyc's
+    # settings JSON mirrors the settings UI, and these properties have no
+    # <setting> entry (adding one would expose them in Garmin's app settings).
+    # The generated override is verified when it is written instead; the
+    # runtime value is exercised by the scenario that sets it.
     if problems:
         raise BuildError(
             "the compiled app properties do not match the build settings:\n  "

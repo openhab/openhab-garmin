@@ -551,10 +551,13 @@ The property is declared **only** in the harness-generated `settings.xml`
 override, never in the app's `resources/settings/settings.xml`: that file ships
 in release builds and would surface the setting in Garmin's app settings.
 `render_settings_xml` accepts it through an explicit allow-list
-(`HARNESS_ONLY_PROPERTIES`); an unlisted undeclared key is still rejected. In a
-release build the offset counterpart returns zero, performs no property read and
-adds no offset arithmetic, and `build_prg(release=True)` scans the compiled PRG
-for both the property name and the `E2E:` trace prefix.
+(`HARNESS_ONLY_PROPERTIES`); an unlisted undeclared key is still rejected. The
+written override is checked for the requested value. It is deliberately not
+checked through `monkeyc`'s `-settings.json`, which mirrors the user-visible
+`<setting>` entries; this property has no `<setting>` by design. In a release
+build the offset counterpart returns zero, performs no property read and adds no
+offset arithmetic, and `build_prg(release=True)` scans the compiled PRG for both
+the property name and the `E2E:` trace prefix.
 
 `regression/http-503-recovery` sets `-60` to keep a warm sitemap fresh for the
 whole toast phase. `extended/escalation-window` sets `+60` to make the first
