@@ -6,8 +6,11 @@ fixture can be handed to a simulator driver without a translation layer, and it
 keeps the fixture honest: the property names are the app's, not an invented
 schema.
 
-Only the properties that exist in ``resources/settings/settings.xml`` are accepted,
-so a typo fails when the scenario loads rather than when a run behaves oddly.
+Only the properties that exist in ``resources/settings/settings.xml`` or in the
+explicit harness-only allow-list below are accepted, so a typo fails when the
+scenario loads rather than when a run behaves oddly. A harness-only property is
+never declared by the app's own resources; it exists only in the generated
+``settings.xml`` override, and only ``(:debug)`` app code reads it.
 
 ``url_0`` is written as ``${E2E_SHIM_URL}/``. That is the same variable the
 Compose stack passes to the runner, so the app cannot point somewhere other
@@ -48,6 +51,26 @@ KNOWN_PROPERTIES: Mapping[str, type] = {
     "suppressEmptyResponseExceptions_0": bool,
     "pollingInterval_0": int,
     "postCommandHoldTime_0": int,
+}
+
+#: Properties that exist only in the harness-generated ``settings.xml``
+#: override. They must never be declared in ``resources/settings/settings.xml``:
+#: that file ships in release builds and would expose the setting in Garmin's
+#: app settings. The app reads them only from ``(:debug)`` code, and
+#: ``e2e.jungle.render_settings_xml`` appends them to the override. This is an
+#: explicit, reviewed allow-list, not a way to inject arbitrary keys.
+#:
+#: ``e2eSitemapAgeOffsetSeconds`` is an offset in seconds added to the age of
+#: the cached sitemap. Negative values are intentional: they force the sitemap
+#: to look fresh regardless of how long the run has taken.
+HARNESS_ONLY_PROPERTIES: Mapping[str, type] = {
+    "e2eSitemapAgeOffsetSeconds": int,
+}
+
+#: Every property a fixture or scenario may name, app-declared or harness-only.
+ALL_PROPERTIES: Mapping[str, type] = {
+    **KNOWN_PROPERTIES,
+    **HARNESS_ONLY_PROPERTIES,
 }
 
 #: Properties a fixture must always define. The others have usable defaults in
@@ -143,11 +166,11 @@ def validate_properties(properties: Mapping[str, Any], where: str = "settings") 
     if not isinstance(properties, Mapping):
         raise SettingsError(f"{where}: 'properties' must be a mapping")
 
-    unknown = sorted(set(properties) - set(KNOWN_PROPERTIES))
+    unknown = sorted(set(properties) - set(ALL_PROPERTIES))
     if unknown:
         raise SettingsError(
             f"{where}: unknown application property/properties: {', '.join(unknown)} "
-            "(see resources/settings/settings.xml)"
+            "(see resources/settings/settings.xml and HARNESS_ONLY_PROPERTIES)"
         )
 
     missing = [key for key in REQUIRED_PROPERTIES if key not in properties]
@@ -155,7 +178,7 @@ def validate_properties(properties: Mapping[str, Any], where: str = "settings") 
         raise SettingsError(f"{where}: missing required property/properties: {', '.join(missing)}")
 
     for key, value in properties.items():
-        expected = KNOWN_PROPERTIES[key]
+        expected = ALL_PROPERTIES[key]
         # bool is an int subclass; `restapi_0: 1` is a fixture bug, not a truthy value.
         if expected is bool:
             if not isinstance(value, bool):

@@ -29,6 +29,7 @@ from e2e.jungle import (
     generate_device_jungle,
     invalid_qualifiers,
     qualifier_error,
+    render_settings_xml,
     write_resource_override,
 )
 from e2e.paths import repo_root
@@ -191,6 +192,32 @@ def test_no_override_is_written_without_settings(tmp_path: Path) -> None:
 def test_unknown_property_in_the_fixture_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(JungleError) as error:
         write_resource_override(tmp_path / "override", {"not_a_property_0": "x"})
+    assert "no <property> element" in str(error.value)
+
+
+def test_a_harness_only_property_is_appended_to_the_override() -> None:
+    """The age seam lives in the override, never in the app's settings.xml."""
+    source = (repo_root() / "resources" / "settings" / "settings.xml").read_text(
+        encoding="utf-8"
+    )
+    rendered = render_settings_xml(source, {"e2eSitemapAgeOffsetSeconds": -60})
+
+    assert "e2eSitemapAgeOffsetSeconds" not in source
+    entry = '<property id="e2eSitemapAgeOffsetSeconds" type="number">-60</property>'
+    assert entry in rendered
+    # It is a compiled default inside <properties>, not a user-visible
+    # <setting>, and the existing declarations are untouched.
+    assert rendered.index(entry) < rendered.index("</properties>")
+    assert "suppressEmptyResponseExceptions_0" in rendered
+    assert "<settingConfig" in rendered
+
+
+def test_an_unlisted_undeclared_property_is_still_rejected(tmp_path: Path) -> None:
+    """The allow-list is exact, not a prefix or a wildcard."""
+    with pytest.raises(JungleError) as error:
+        write_resource_override(
+            tmp_path / "override", {"e2eSitemapAgeOffsetSeconds_extra": 1}
+        )
     assert "no <property> element" in str(error.value)
 
 

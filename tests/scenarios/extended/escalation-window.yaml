@@ -1,16 +1,22 @@
-# Extended: temporary-to-critical escalation.
+# Extended: a stale sitemap error is critical, then recovers.
 #
-# A sitemap polling error is temporary first and escalates to the full-screen
-# critical view only when it persists for more than 10 s (docs/USAGE.md,
-# "How the App Handles Errors"). The shim fails 60 polls at the 250 ms
-# fast-polling interval, so the window is long enough to cross the threshold,
-# and then proxies again so the app must recover by itself.
+# A sitemap polling error is a temporary toast only while the cached sitemap
+# is fresh; beyond the 10 s expiry (SitemapStore.isSitemapFresh, see
+# docs/USAGE.md, "How the App Handles Errors") it becomes the full-screen
+# critical view. Real elapsed time cannot be controlled by a test, so this
+# scenario forces the cached sitemap stale with a positive debug offset
+# (settings.e2eSitemapAgeOffsetSeconds = +60). The shim fails 60 polls at the
+# 250 ms fast-polling interval and then proxies again, so the app must recover
+# by itself.
 #
-# The scenario asserts the ordering (temporary, then critical, then recovery);
-# it does not measure the exact 10 s boundary, see manual_checks.
+# Because the age is forced stale from the first poll, the temporary phase is
+# not observed here: the first failure is already critical. The scenario
+# asserts the critical classification and self-recovery, not the real-time
+# temporary-to-critical transition; see manual_checks and
+# tests/docs/coverage.md.
 
 name: escalation-window
-description: A persistent polling failure escalates to critical, then a valid poll arrives.
+description: A stale sitemap polling failure is critical, then a valid poll arrives.
 tier: ui
 suite: extended
 device: fenix7
@@ -23,6 +29,11 @@ openhab:
     E2E_Temperature: "20.0"
 language: eng
 timeout_s: 300
+# Harness-only debug property (never declared in the app's settings.xml): the
+# sitemap age is offset by +60 s so the cached sitemap is "stale" from the
+# first poll, whatever the real elapsed time.
+settings:
+  e2eSitemapAgeOffsetSeconds: 60
 
 covers:
   - errors.escalation
@@ -30,9 +41,10 @@ covers:
   - errors.recovery
 manual_checks:
   - >-
-    The documented "more than 10 seconds" boundary is not measured; the
-    scenario proves only that a persistent failure reaches critical after the
-    initial temporary phase.
+    The documented "more than 10 seconds" boundary is not measured, and the
+    temporary-to-critical transition is not observed at all: the age is forced
+    stale, so the first failed poll is already critical. This does not prove
+    that real elapsed time produces the same classification.
 
 shim:
   rules:
@@ -48,25 +60,16 @@ shim:
 steps:
   - action: launch
 
-  # The first failures are temporary, not critical.
+  # The age is forced stale, so the very first sitemap failure is critical.
   - action: wait_for_event
-    description: The first failed polls are temporary.
-    event: ERROR
-    fields:
-      kind: temporary
-    timeout_ms: 30000
-
-  - action: screenshot
-    name: temporary-toast
-
-  - action: wait_for_event
-    description: Continuous failure escalates to the critical error view.
+    description: The first failed poll is classified as critical.
     event: ERROR
     fields:
       kind: critical
-    timeout_ms: 90000
+    timeout_ms: 30000
 
   - action: wait_for_event
+    description: The critical error reaches the full-screen error view.
     event: ERRORVIEW
     timeout_ms: 30000
 
