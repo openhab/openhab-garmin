@@ -131,6 +131,16 @@ ENV_NATIVE_SCREEN_RECT = "E2E_NATIVE_SCREEN_RECT"
 MENU_CLOSE_ATTEMPTS = 3
 MENU_CLOSE_TIMEOUT_S = 2.0
 
+#: How long the lock sweep waits after TERM and after KILL before removing the
+#: lock anyway. A stale lock makes the simulator exit with code 255, so the file
+#: is never left behind waiting for a process that will not die.
+LOCK_SWEEP_TERM_WAIT_S = 5.0
+LOCK_SWEEP_KILL_WAIT_S = 2.0
+
+#: ``SIGKILL`` does not exist on Windows, where the unit tests run; the driver
+#: itself is Linux-only, so falling back to TERM there changes nothing at run time.
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
 #: Minimum fraction of non-background pixels a screen-sized region must contain
 #: before the detector calls it the device canvas.
 MIN_CANVAS_INK = 0.005
@@ -801,12 +811,17 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return True
 
     def _sweep_existing_simulator(self) -> None:
-        """Stop a simulator left behind and remove its stale lock.
+        """Stop a simulator left behind and always remove the lock file.
 
-        The lock is authoritative: it holds the PID. A zombie still answers
-        ``kill(pid, 0)``, so the lock is removed even when the process cannot be
-        signalled — that file is exactly what makes every later start exit with
-        code 255.
+        The lock is authoritative only while a simulator is *running*: a file
+        naming a process that is gone, a zombie, or an unrelated process that has
+        since taken the PID all make every later start exit with code 255
+        immediately (measured on the VM: `/root/Sim-root` held PID 1130 with no
+        simulator alive, and the launch failed before its window). ``kill(pid,
+        0)`` succeeds for a zombie, so "alive" cannot decide this. The file is
+        therefore removed unconditionally after trying to stop whatever it names,
+        and the pid and liveness are logged so the state that was cleared is
+        visible.
         """
         stale_windows: List[str] = []
         try:
@@ -821,35 +836,45 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                     f"{self.lock_path} exists but holds no PID; removing it "
                     "(it makes the simulator exit with code 255)"
                 )
-                self._unlink_lock()
-            return
-        if not self._process_alive(pid):
-            self._record(
-                f"{self.lock_path} names PID {pid}, which is gone; removing the "
-                "stale lock"
-            )
+            else:
+                self._record(f"no {self.lock_path} to sweep")
             self._unlink_lock()
             return
+
+        alive = self._process_alive(pid)
         self._record(
-            f"a native simulator is still running (PID {pid} from {self.lock_path}); "
-            "terminating it before starting a new one"
+            f"{self.lock_path} names PID {pid}: "
+            + ("alive" if alive else "not running")
         )
-        for sig, wait_s in ((signal.SIGTERM, 10.0), (signal.SIGKILL, 5.0)):
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                break
-            deadline = time.monotonic() + wait_s
-            while time.monotonic() < deadline:
-                if not self._process_alive(pid):
+        if alive:
+            for sig, wait_s in (
+                (signal.SIGTERM, LOCK_SWEEP_TERM_WAIT_S),
+                (_SIGKILL, LOCK_SWEEP_KILL_WAIT_S),
+            ):
+                try:
+                    os.kill(pid, sig)
+                except OSError as error:
+                    self._record(
+                        f"warning: could not signal PID {pid} ({error}); the lock "
+                        "is removed anyway because it cannot be honoured"
+                    )
                     break
-                time.sleep(0.25)
+                deadline = time.monotonic() + wait_s
+                while time.monotonic() < deadline:
+                    if not self._process_alive(pid):
+                        break
+                    time.sleep(0.25)
+        if self._process_alive(pid):
+            self._record(
+                f"warning: PID {pid} still answers after the sweep; the lock is "
+                "removed and the start proceeds, because a stale lock makes the "
+                "simulator exit before its window"
+            )
         self._unlink_lock()
         if stale_windows:
             self._record(
                 "window(s) still present after the lock sweep: "
                 + ", ".join(stale_windows)
-                + "; a zombie or a second instance may remain"
             )
 
     def _release_lock(self) -> None:

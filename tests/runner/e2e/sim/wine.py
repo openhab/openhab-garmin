@@ -2652,6 +2652,12 @@ class WineSimulatorDriver(SimulatorDriver):
         strong = False
         settled = False
         base = PressResult(button.value, "unknown", "")
+        # Events are attributed to the whole press, not to one attempt: the
+        # console stream can deliver a line after an attempt's window closed, and
+        # a retry's mark would then sit *after* the evidence for the first press,
+        # so the app would be reported as silent for a press it handled.
+        press_mark = len(self.events())
+        accepted = False
         for attempt in range(1, max(0, int(retries)) + 2):
             settled = self._settle_screen(region)
             before = shots / f"press-{button.value.lower()}-{attempt}-before.png"
@@ -2683,6 +2689,23 @@ class WineSimulatorDriver(SimulatorDriver):
                     f"(retry {attempt} of {int(retries)})"
                 )
 
+        if not accepted:
+            late = self._wait_for_press_evidence(press_mark, timeout_s)
+            if late:
+                delivered = late
+                strong = True
+                accepted = True
+                difference = difference if difference is not None else None
+                effect = self._describe_attempt_effect(
+                    True, late, views, difference, settled
+                )
+                late_line = (
+                    f"late evidence: {', '.join(f'{k} x{v}' for k, v in late.items())} "
+                    "arrived after the attempt window(s); attributed to this press"
+                )
+                attempts.append(late_line)
+                self._record(f"press measurement {late_line}")
+
         requests_after = requests() if requests is not None else None
         self._last_press = PressResult(
             button=base.button,
@@ -2703,6 +2726,27 @@ class WineSimulatorDriver(SimulatorDriver):
         )
         self._record(f"press measurement: {self._last_press.describe()}")
         return self._last_press
+
+    def _wait_for_press_evidence(
+        self, mark: int, timeout_s: float
+    ) -> Dict[str, int]:
+        """App-side press evidence emitted since ``mark``, or ``{}``.
+
+        Used after the per-attempt windows closed. The console stream is a pipe:
+        a line can arrive after an attempt gave up, and because a retry takes a
+        fresh mark the evidence would otherwise be attributed to nothing and the
+        app reported as silent for a press it handled. ``mark`` is taken once,
+        before the first press, so no event can fall between two attempts.
+        """
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while True:
+            delivered: Dict[str, int] = {}
+            for event in parse_lines(list(self.events())[mark:]):
+                if event.event in PRESS_EVIDENCE_EVENTS:
+                    delivered[event.event] = delivered.get(event.event, 0) + 1
+            if delivered or time.monotonic() >= deadline:
+                return delivered
+            time.sleep(0.25)
 
     def _settle_screen(
         self, region: Optional[ScreenRect], timeout_s: float = SETTLE_TIMEOUT_S

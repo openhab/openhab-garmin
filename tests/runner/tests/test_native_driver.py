@@ -94,6 +94,41 @@ def test_the_lock_is_swept_when_its_pid_is_gone(tmp_path: Path, monkeypatch) -> 
     assert not lock.exists()
 
 
+def test_the_lock_is_removed_even_when_its_pid_still_answers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured on the VM: the lock held a PID, no simulator was alive, and the
+    launch exited 255 before its window.
+
+    ``kill(pid, 0)`` succeeds for a zombie and for an unrelated process that has
+    taken the PID, so liveness cannot decide this: the file is removed anyway and
+    the pid and its liveness are logged.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = tmp_path / "Sim-root"
+    lock.write_text("424242\n", encoding="utf-8")
+    driver = create_driver("native", layout=_layout(tmp_path))
+    records: List[str] = []
+    driver._log = records.append
+    driver._log_path = tmp_path / "driver.log"
+
+    # "Alive" forever: the sweep must not hang on it.
+    monkeypatch.setattr(driver, "_process_alive", staticmethod(lambda pid: True))
+    monkeypatch.setattr("e2e.sim.native.LOCK_SWEEP_TERM_WAIT_S", 0.05)
+    monkeypatch.setattr("e2e.sim.native.LOCK_SWEEP_KILL_WAIT_S", 0.05)
+    monkeypatch.setattr("e2e.sim.native.os.kill", lambda pid, sig: None)
+    driver._find_windows = lambda: []
+    driver._error_windows = lambda: []
+
+    driver._sweep_existing_simulator()
+
+    assert not lock.exists(), "a stale lock must never survive the sweep"
+    text = "\n".join(records)
+    assert "names PID 424242: alive" in text
+    assert "still answers after the sweep" in text
+    assert "removed" in text
+
+
 def test_a_lock_without_a_pid_is_removed(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     lock = tmp_path / "Sim-root"

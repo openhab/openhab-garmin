@@ -1439,9 +1439,7 @@ Remaining gate, in order:
    step, and Wine stays the driver for this capability with that evidence
    recorded here.
 1. `extended/connection-ble-offline` (the offline command refusal and toast) and
-   `extended/connection-wifi-offline`, which is expected to **fail** at its
-   `connection offline` step: see "The app cannot leave Wi-Fi without a failing
-   request".
+   `extended/connection-wifi-offline` (`WIFI` and later `OFFLINE`).
 
 The three goldens are tied to the simulator build that captured them, and they
 were captured on Wine. They need re-capturing on the native build at 446x700 and
@@ -1626,36 +1624,41 @@ executed yet. They are the gate before `native` replaces `wine`, in this order:
 1. `extended/connection-ble-offline`: watch for the offline
    `SELECT;result=offline`, `ERROR;id=offline-command` and `TOAST;id=UI:03`
    triple and for polling that resumes after the switch.
-1. `extended/connection-wifi-offline` is expected to fail; see below.
+1. `extended/connection-wifi-offline`: `WIFI` and later `OFFLINE` from the app.
 
 `python -m e2e run --all --dry-run` covers the wiring of all three without a
 simulator; it reports the switch as skipped, never passed.
 
-### The app cannot leave Wi-Fi without a failing request
+### Wi-Fi to offline is reachable, and an earlier claim in this branch was wrong
 
-`connection-wifi-offline` cannot pass, and that is an app finding rather than a
-scenario defect. In `ConnectionManager`:
+An earlier revision of this file said the app could not leave `WIFI_CONNECTED`
+without a failing request, and scenario `connection-wifi-offline` was left
+unverified on that basis. **That was wrong**, and the VM proved it at `d8b9490`:
 
-- `updateStateAndUi()` is private and sets `OFFLINE` in exactly two places:
-  `tryWifiConnectionAndTriggerNextRequest()` when the device reports no Wi-Fi
-  capability, and `processWifiCheckResponseAndTriggerNextRequest()` when the
-  Wi-Fi check finds no network.
-- While the state is `WIFI_CONNECTED`, a poll takes the `else` branch of
-  `tryWifiConnectionAndTriggerNextRequest()`: no capability read and no check,
-  unless `BaseSyncDelegate.consumeWifiCheckRequest()` is true. That flag is set
-  only by `BaseSyncDelegate.onStopSync()`, i.e. after a system sync, so no amount
-  of polling re-checks Wi-Fi.
-- The simulator's Wi-Fi state does not affect its HTTP stack, so no request
-  fails when the menu is set to `WiFi: Not Initialized`; nothing reaches the
-  failure path.
-- `hadSuccessfulConnectionWithinLimit()` implements the class comment's "go into
-  offline mode if the Wi-Fi connection is lost", but nothing calls it, so the
-  time-based expiry described there does not exist.
+```text
+E2E:CONNECTION;mode=BLE
+E2E:CONNECTION;mode=WIFI_CHECK_PENDING
+E2E:CONNECTION;mode=WIFI
+E2E:CONNECTION;mode=OFFLINE
+```
 
-The scenario therefore fails at `connection offline` with no new
-`E2E:CONNECTION` line, and it is left as written so the gap stays visible.
-Closing it needs an app change (a liveness check on the poll cycle, or a
-Wi-Fi re-check after a sync stop), not a harness change.
+The reading missed the order inside `tryWifiConnectionAndTriggerNextRequest()`:
+`hasWifiCapability()` is tested **before** the state check, so setting the
+simulator's Wi-Fi to `Not Initialized` makes the very next poll tick take the
+no-capability branch and move the state to `OFFLINE`, from any state that is not
+already offline. The `consumeWifiCheckRequest()` condition only governs the
+_check_ branch below it.
+
+Two related notes, so they are not re-derived:
+
+- **A `COMMAND;result=success` while the app reports offline is possible.** The
+  simulator's Wi-Fi state does not change the host network, so a command the app
+  decides to send is still served. The connection state is the assertion
+  surface; a successful command is not evidence that the app was online.
+- `hadSuccessfulConnectionWithinLimit()` still has no callers, so the
+  time-based expiry its class comment describes does not exist. That is a
+  hygiene note about dead code, not a transition the harness needs: the
+  capability branch above provides the transition the scenarios assert.
 
 ## Fallback if Wine cannot drive the simulator menus
 

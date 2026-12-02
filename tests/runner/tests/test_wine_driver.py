@@ -537,6 +537,55 @@ def test_press_measured_reports_the_effect_and_requests(
     assert "requests +2" in result.describe()
 
 
+def test_press_measured_counts_evidence_that_arrives_after_the_attempt_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's own INPUT/SELECT can arrive after an attempt gave up.
+
+    Measured on the VM: the press reported "no app event" twice while the trace
+    held `INPUT;button=select`, `SELECT;result=offline` and the offline toast. A
+    retry takes a fresh mark, so evidence emitted between the first attempt's
+    deadline and the retry's press was attributed to nothing. The mark is now
+    taken once, before the first press, and a bounded late window counts it.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(
+        driver,
+        "_measure_press_attempt",
+        lambda *args, **kwargs: (None, [], "", {}, False),
+    )
+    state = {"calls": 0}
+
+    def events():  # noqa: ANN202
+        state["calls"] += 1
+        # Silent through both attempts, then the app reports what it did.
+        if state["calls"] < 4:
+            return []
+        return [
+            "E2E:INPUT;button=select;view=HomepageMenu;depth=1",
+            "E2E:SELECT;kind=Switch;result=offline;depth=1",
+        ]
+
+    monkeypatch.setattr(driver, "events", events)
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=1, require="input")
+
+    assert result.strong, "late app evidence must count as delivery"
+    assert "INPUT 1" in result.effect
+    assert any("late evidence" in attempt for attempt in result.attempts)
+    assert "late evidence" in _driver_log(driver)
+
+
 def test_press_measured_reports_no_effect_when_nothing_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
