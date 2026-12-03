@@ -1232,27 +1232,28 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return best[1] if best is not None else window
 
     def _click_at(self, window: str, x: int, y: int, *, action: str) -> None:
-        """Click a point, optionally on an explicitly chosen window.
+        """Click a point, on the target the switch chooses.
 
         ``E2E_NATIVE_CLICK_WINDOW=top|child`` moves and clicks through
         ``xdotool mousemove --window <id> <wx> <wy> click 1``, so the event's target is
-        a decision rather than whatever the pointer happens to be over.
+        a decision rather than whatever the pointer happens to be over. ``absolute``
+        keeps the old unnamed move for reference.
 
-        This is the implementation measured at `285a945` - the head where
-        `smoke/launch-and-poll` reached its golden with both targets and
-        `connection-ble-wifi` passed twice - and the default is the absolute move, as it
-        was there. A later revision converted the coordinates per target and made `top`
-        the default; both targets then failed at step 0, so that conversion is reverted
-        rather than tuned.
+        The press arithmetic is the implementation measured at `285a945`, and the
+        default is ``child``: measured on the VM, `launch-and-poll` with an explicit
+        target reaches step 6 while the absolute default has never left step 0
+        (`a19c179`, `1704a8f`, `804d03b`, `4635654`). A `PressPoint` refactor that
+        unified the launch and scenario paths was tried and reverted: its launch never
+        worked at any head, so it cannot replace a launching driver in the same step.
         """
         choice = os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
-        if choice in ("", "absolute"):
-            return super()._click_at(window, x, y, action=action)
-        if choice not in ("top", "child"):
+        if choice not in ("", "absolute", "top", "child"):
             raise DriverError(
                 f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child, "
                 "absolute or empty"
             )
+        if choice == "absolute":
+            return super()._click_at(window, x, y, action=action)
         geometry = self._geometry(window)
         target = str(window) if choice == "top" else self._input_child(window)
         window_x = x - geometry.get("x", 0)

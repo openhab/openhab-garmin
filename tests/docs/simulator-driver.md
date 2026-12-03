@@ -1441,27 +1441,29 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
-### Which window receives the click: a measurement switch, not the default
+### Which window receives the click: the content child
 
-`E2E_NATIVE_CLICK_WINDOW=top|child` moves **and clicks** through
-``xdotool mousemove --window <id> <x> <y> click 1`` instead of moving absolutely and
-letting X pick the window under the pointer. Empty, or ``absolute``, is the default.
+`E2E_NATIVE_CLICK_WINDOW` chooses the window a click is delivered to, and the default is
+`child`:
 
-Measured at `285a945`, with that default:
+| Value | Behaviour |
+| --- | --- |
+| `child` (default) | `xdotool mousemove --window <content child> <x> <y> click 1` |
+| `top` | the same through the top-level window |
+| `absolute` | the unnamed move: the pointer is moved and X delivers to whatever is under it |
+| empty | the default, `child` |
 
-- `smoke/launch-and-poll` reached its golden step with **both** targets;
-- `extended/connection-ble-wifi` **passed twice** (181.1 s, 184.6 s) - the first
-  repeatable green transition run on native.
+Measured on the VM: with an explicit target `smoke/launch-and-poll` reaches step 6, and
+the absolute move **never** left step 0 - at `a19c179`, `1704a8f`, `804d03b` and
+`4635654`. That is why `child` is the default rather than a switch value.
 
-A later revision converted the coordinates per target (the child's own origin instead of
-the top level's) and made `top` the default; **both targets then failed at step 0**, so
-that conversion is reverted rather than tuned, and the switch is back to exactly the
-implementation that was measured. The lesson is the one this branch keeps teaching:
-the working configuration was measured, not derived, and a "more correct" frame that
-loses a green run is not more correct.
+A `PressPoint` refactor that unified the launch and scenario press paths was written and
+**reverted**: it is the right shape (one function producing `declared`, `window`, `screen`
+and `target`, so no path invents its own arithmetic), but its launch never worked at any
+head, and a refactor cannot replace a launching driver in the same step that proves it.
+It is recorded in #428 as the thing to build from a base that launches.
 
-The ``click target:`` line stays on every press that uses the switch, so which window
-received the event is never a matter of inference:
+Every click logs its target, both frames and the pointer's answer:
 
 ```text
 click target: window 4194566 (content child) at window (21,336); screen (401,579);

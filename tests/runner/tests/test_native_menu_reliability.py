@@ -1087,6 +1087,60 @@ def test_an_unknown_click_target_is_refused(tmp_path: Path, monkeypatch) -> None
     assert "is not one of top, child, absolute or empty" in str(error.value)
 
 
+def test_the_default_click_target_is_the_content_child(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured on the VM: an explicit target reaches `launch-and-poll` step 6.
+
+    The absolute default never left step 0 at `a19c179`, `1704a8f`, `804d03b` or
+    `4635654`, while `top`/`child` did, so `child` is the default and `absolute` stays
+    only as an escape hatch.
+    """
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._geometry = lambda window: {
+        "x": 380,
+        "y": 243,
+        "width": 446,
+        "height": 607,
+    }
+    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
+    driver._children_ids = lambda: [1, 4194566]
+    driver._window = "1"
+    driver._permanent_windows = [4194566]
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+    sent: List[str] = []
+    stats = (
+        "xwininfo: Window id: 0x400106\n"
+        "  Absolute upper-left X:  378\n"
+        "  Absolute upper-left Y:  241\n"
+        "  Width: 448\n"
+        "  Height: 609\n"
+        "  Map State: IsViewable\n"
+    )
+
+    def run(command, **kwargs):  # noqa: ANN001
+        sent.append(" ".join(command))
+        if command[0] == "xwininfo":
+            return _Completed(0, stats if int(command[2]) == 4194566 else "")
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_mouse_location", lambda: None)
+    monkeypatch.delenv("E2E_NATIVE_CLICK_WINDOW", raising=False)
+
+    driver._click_at("2097164", 401, 579, action="press DOWN")
+
+    click = [command for command in sent if "--window" in command]
+    assert click and "--window 4194566" in click[0], (
+        "with no switch set, the click is delivered through the content child"
+    )
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "content child" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)
