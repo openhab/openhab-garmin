@@ -3166,10 +3166,14 @@ def test_probe_menus_reports_a_silent_menu_bar_without_raising(
     assert "native driver" in report.verdict()
 
 
-def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
+def test_the_app_storage_clear_removes_the_cache_and_the_property_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the cache may go: SETTINGS and Settings are what the app initialises from."""
+    """The store goes with the cache: an absent one behaves like an unset one.
+
+    ``GARMIN/Settings`` is device state and ``CIQ_LOG.YML`` is the crash
+    evidence; neither may be removed.
+    """
     driver = _driver(tmp_path)
     root = tmp_path / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN"
     data = root / "APPS/DATA"
@@ -3187,17 +3191,14 @@ def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
 
     removed = driver.clear_app_data()
 
-    assert len(removed) == 2, removed
+    assert len(removed) == 3, removed
     assert not data.exists() and not temp.exists()
-    assert (settings / "OPENHAB-GARMIN-FENIX7.SET").is_file(), "property table survives"
-    assert settings.is_dir(), "APPS/SETTINGS survives"
+    assert not settings.exists(), "the persisted property store is deleted"
     assert device_settings.is_dir(), "device settings survive"
     assert (logs / "CIQ_LOG.YML").read_text(encoding="utf-8") == "keep me"
     log = _driver_log(driver)
-    assert "cleared the app's sitemap cache" in log
-    assert "APPS/SETTINGS, GARMIN/Settings and\nLOGS untouched" in log or (
-        "APPS/SETTINGS, GARMIN/Settings and LOGS untouched" in log.replace("\n", " ")
-    )
+    assert "cleared the app's cache and property store" in log
+    assert "GARMIN/Settings and LOGS untouched" in log.replace("\n", " ")
 
 
 def test_the_storage_clear_can_be_switched_off(

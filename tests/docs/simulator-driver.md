@@ -207,7 +207,7 @@ PIDs instead.
 | `E2E_NATIVE_SCREEN_RECT` | `x,y,width,height` of the native device canvas; the native driver detects it at start and this is the pin when a build cannot be read |
 | `E2E_WINE_KEY_<BUTTON>` | X keysym for one button, e.g. `E2E_WINE_KEY_ENTER=Return`; `--key BUTTON=KEYSYM` is the CLI spelling |
 | `E2E_WINE_NIGHT_MODE` | `1` starts the simulator in night mode (`nightMode=1`); start-up only, so a change means a restart |
-| `E2E_WINE_KEEP_APP_DATA` | `1` keeps the app's cached sitemap and settings across launches, for debugging the cache; the default clears them before every launch |
+| `E2E_WINE_KEEP_APP_DATA` | `1` keeps the app's cached sitemap and persisted property store across launches, for debugging either; the default deletes both before every launch |
 
 ## Per-method status
 
@@ -219,7 +219,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | Method | Status | Notes |
 | --- | --- | --- |
 | `prepare` | implemented | Validates the external tools and copies the PRG. Runs before anything touches Wine. |
-| `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, `simulator.ini`, simulator-window wait, property seeding and `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
+| `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, `simulator.ini`, simulator-window wait, the app-state reset and `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
 | `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). |
 | `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
 | `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. |
@@ -228,7 +228,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
 | `stop` | implemented | Terminates the app and the simulator by PID; leaks nothing into the next scenario. |
 | `restart_in_mode` | implemented (wine and native), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
-| `clear_app_data` / `relaunch_app` | implemented | Removes **only** the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `APPS/SETTINGS`, `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. |
+| `clear_app_data` / `relaunch_app` | implemented | Deletes the sitemap cache (`APPS/DATA`, `APPS/TEMP`) **and the persisted property store** (`APPS/SETTINGS`) before every launch — never `GARMIN/Settings` or `LOGS` — and can relaunch with that state cleared. Deleting the store is safe because an absent property store behaves like an unset one (#417), so the compiled defaults apply (see "What the simulator does with settings"). |
 | `probe_menus` | implemented (wine and native), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. On native the popups are X windows, so a hit is conclusive rather than an in-window guess. |
 | `set_connection_mode` | implemented (native), **green but not reliable** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it, and `wine` raises because it cannot script the in-window menu. `connection-ble-wifi` passed twice at earlier heads and the transition is proven by trace, but the accelerator fails for a whole run at random (1 run in 4, identical activation signals), so the step is documented as a known flake with a re-run-once policy rather than called stable. |
 | mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
@@ -280,13 +280,53 @@ file; the default path writes nothing.
 
 ### What the simulator does with settings (recorded, do not re-investigate)
 
-Measured on the guest with `strace`: at app start `simulator.exe` scans
+Measured on the guest with `strace` (the **Windows** simulator under Wine): at app
+start `simulator.exe` scans
 `C:\users\<user>\Temp\com.garmin.connectiq\GARMIN\APPS\SETTINGS\` and
 `...\GARMIN\Settings\`, then rewrites `OPENHAB-GARMIN-<DEVICE>.SET` (254 bytes)
 with a property **key table only** — no values. Dropping an
 `<app>-settings.json` into that directory is consumed and deleted at launch and
 no value reaches the `.SET`. The `.SET` binary format is undocumented, so the
 driver neither writes nor parses it.
+
+**The native build kept a value in that store, and that cost a suite run.** At
+`70ca006` the second scenario polled the **first** scenario's sitemap:
+
+```text
+critical-error-recovery
+  compiled properties: sitemap_0='garmin_e2e'
+  FAILED step 1 (wait_for_request): expected >=3 GET /rest/sitemaps/garmin_e2e; recorded:
+    #6875 GET /rest/sitemaps/garmin_commands -> 200, 8539B     <- the previous scenario's page
+```
+
+`post-command-hold`, which legitimately uses `garmin_commands`, passed; every
+failing request-wait was a scenario whose sitemap differed from the previous
+one's. A persisted value outranks the compiled default, and clearing
+`APPS/DATA`/`TEMP` does not touch it.
+
+**The rule now: `APPS/SETTINGS` is deleted before every launch, exactly like
+`APPS/DATA`.** This is safe because the app was fixed for it (#417, PR #443): a
+completely absent property store behaves like an unset one, so the compiled
+defaults apply, while a build whose `url_0`/`sitemap_0` are empty still reaches
+`UI:CONFIG`. Measured on the VM: deleting `APPS/SETTINGS` entirely and
+relaunching gives a normally started app, and `localisation-error-config-url`
+still shows `UI:CONFIG`.
+
+The menu route is gone. Three designs were measured while the app still crashed
+on an absent store, and none is kept: a `<APP>-settings.json` seed (consumed at
+app start, no effect on the persisted value), a menu clear (`Simulation ->
+Clear Persisted Content` opened on some simulator processes and not others, with
+the same head producing 4/8 and then 0/8 on consecutive runs), and
+restart-then-clear (it moved the failures instead of removing them). With the
+store deletable, none of that is needed; do not reintroduce a menu-driven clear.
+
+### The store is deleted, not cleared through the menu
+
+`start()` and `relaunch_app()` call `clear_app_data()`, which deletes
+`GARMIN/APPS/SETTINGS` along with `GARMIN/APPS/DATA` and `TEMP`, so every
+scenario begins from an unset store and its compiled defaults. There is no menu
+step and no marker file. The menu route and the other designs were measured and
+removed; see "What the simulator does with settings".
 
 ## Scenario isolation: the app caches the sitemap
 
@@ -320,29 +360,41 @@ and the clear is deliberately narrow:
 | --- | --- |
 | `GARMIN/APPS/DATA` | the app's `Storage`, which holds `sitemapJson`/`sitemapLabel` |
 | `GARMIN/APPS/TEMP` | transient simulator state, when it exists |
+| `GARMIN/APPS/SETTINGS` | the app's persisted property table (`<APP>.SET`); its values outrank the compiled defaults, so it is deleted like the cache |
 
 | Kept | Why |
 | --- | --- |
-| `GARMIN/APPS/SETTINGS` | the app's property table (`<APP>.SET`); removing it kills the app during initialisation |
 | `GARMIN/Settings` | device settings (language, connection state) |
 | `GARMIN/APPS/LOGS` | `CIQ_LOG.YML` is the crash evidence |
 
-An earlier version cleared the settings directories too, and every scenario then
-failed with **zero requests**: `AppSettings.getString` does
-`Properties.getValue( name ) as String` and then `value.equals( "" )`, so a
-missing property store yields `null` and throws `Unexpected Type Error` at
-`AppSettings.mc:128`. The launch still "passed" because an error view counts as a
-non-glance view — a false green — and the failure surfaced later as "no requests
-recorded". Two guards now make that impossible to miss:
+The persisted property table is the fifth leak of this kind, after the sitemap
+cache, the build cache, the simulator's own popups and the PRG's compiled
+settings, and each one looked like an app bug at first. The rule is that no
+simulator-side state may carry from one scenario to the next, and that anything
+the driver cannot clear must be _measured_ per launch, not assumed. This store
+can be cleared, so it is.
 
-- the contract's **`app-data-reset`** case requires a `SITEMAP` result that is not
-  `unchanged` **and** that the app reached a non-error view; an `ERRORVIEW` fails
-  the case with the `APPS/SETTINGS` explanation;
-- `wait_for_request` appends the app's own state to its timeout message — the last
-  view, any `ERRORVIEW` id, simulator-log error classes and the console tail —
-  instead of only "no requests recorded".
+Deleting the settings directory used to break the app: `AppSettings.getString`
+did `Properties.getValue( name ) as String` and then `value.equals( "" )`, so a
+missing property store yielded `null` and threw `Unexpected Type Error` at
+`AppSettings.mc:128`. The launch still "passed" because an error view counts as
+a non-glance view - a false green - and the failure surfaced later as "no
+requests recorded". #417 made every read tolerate the null, so the delete is now
+the rule instead of the thing to avoid. Two guards keep a launch that does not
+really start visible:
 
-`E2E_WINE_KEEP_APP_DATA=1` skips the clear, for debugging the cache itself.
+- the contract's **`app-data-reset`** case requires a `SITEMAP` result that is
+  not `unchanged` **and** that the app reached a non-error view; an `ERRORVIEW`
+  fails the case and points at the compiled settings and `UI:CONFIG`;
+- `wait_for_request`, `wait_for_view` and `wait_for_event` append the app's own
+  state to a timeout — the last view, the event counts, the last `SITEMAP`,
+  `COMMAND`, `ERROR`, `INPUT`, `SELECT` and `FOCUS` event, any `ERRORVIEW` id,
+  simulator-log error classes and the console tail — instead of only "no
+  requests recorded". Without it a wrong view and a crashed app read the same, and
+  a classification that escalated instead of toasting stays invisible.
+
+`E2E_WINE_KEEP_APP_DATA=1` skips the clear, for debugging the cache or the store
+itself.
 
 The isolation proof is a command, run with a single PRG twice back to back:
 
@@ -1283,8 +1335,8 @@ not silently retried.
 | `press[<button>] … effect=none` | the press ran but changed nothing measurable. A single press can legitimately do nothing. Reported as evidence (`skipped`); the sequence is the verdict | check the mechanism and verified pointer in `logs/driver.log`; then the order of the presses |
 | `press-sequence … produced no effect` | no press in the sequence had an effect **while the app was still on the glance**, so delivery has not been shown | read the three mechanisms; delivery on this guest is nondeterministic and the launch retries, so a single silent sequence is not conclusive. `--key DOWN=<keysym>` tries another binding. On an open app the case reports `skipped` instead |
 | `the pointer never reached the simulator window` | the click would have gone to the root window or another client, so it was refused | the window moved or is not mapped on this display; re-run, and confirm `xdotool getmouselocation` names the simulator window. This is the failure mode behind every "the mouse is silent" measurement |
-| `app-data-reset … did not request its sitemap` | the relaunch answered from the app's cached sitemap; the storage was not cleared | read the `cleared the app's sitemap cache` line for the paths actually removed, and check `E2E_WINE_KEEP_APP_DATA` is not set |
-| `app-data-reset … showed an error view` | the reset removed something the app initialises from: `AppSettings` throws on a missing property table | clear **only** `APPS/DATA` and `APPS/TEMP`; `APPS/SETTINGS` and `GARMIN/Settings` must survive. `Unexpected Type Error` at `AppSettings.mc:128` in `CIQ_LOG.YML` confirms it |
+| `app-data-reset … did not request its sitemap` | the relaunch answered from the app's cached sitemap; the storage was not cleared | read the `cleared the app's cache and property store` line for the paths actually removed, and check `E2E_WINE_KEEP_APP_DATA` is not set |
+| `app-data-reset … showed an error view` | the launch did not come up from its compiled settings after the store was deleted | the reset deletes `APPS/DATA`, `APPS/TEMP` and `APPS/SETTINGS`; an absent property store behaves like an unset one (#417), so this means the PRG predates that fix or its compiled `url_0`/`sitemap_0` are empty. `Unexpected Type Error` at `AppSettings.mc:128` in `CIQ_LOG.YML` confirms a build without the fix |
 | `the app reported system language …` | the numeric index was written but the app reports another language, so the index is wrong or was ignored | run `python -m e2e language-scan --prg <prg> --write` and check `tests/config/simulator-languages.json` |
 | `language 'pol' has no measured simulator index` | the code is not in the measured map, so the run would be in another language | measure it with `language-scan --write`; until then the run is reported blocked |
 | `the app showed the configuration error view` | the PRG was built without the requested properties | rebuild with `e2e build --settings <fixture>`, or pass a PRG built that way |
@@ -1433,7 +1485,7 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | fonts | `$HOME/.Garmin/ConnectIQ/Fonts` (staged by `python -m e2e link-fonts`) |
 | single-instance lock | `$HOME/Sim-root`; a stale or zombie PID is signalled and the file removed before a start |
 | process environment | `DISPLAY`, `XDG_DATA_DIRS`, `GTK_THEME=Adwaita`, `GDK_BACKEND=x11` |
-| app data cleared | the `GARMIN/APPS/DATA`/`TEMP` leaves below the **measured** root `$TMPDIR/com.garmin.connectiq` (on the VM: `/tmp/com.garmin.connectiq`), and below `$HOME/.Garmin/ConnectIQ` for a build that keeps them there; each path is logged. `APPS/SETTINGS`, `GARMIN/Settings` and `LOGS` are never touched — the app initialises from the first two and the log is the crash evidence. The tree is the same shape as Wine's prefix tree, and `/tmp` survives a container restart (not a recreate) |
+| app data cleared | the `GARMIN/APPS/DATA`, `TEMP` and `SETTINGS` leaves below the **measured** root `$TMPDIR/com.garmin.connectiq` (on the VM: `/tmp/com.garmin.connectiq`), and below `$HOME/.Garmin/ConnectIQ` for a build that keeps them there; each path is logged. Deleting the property store is safe because an absent store behaves like an unset one (#417), so the compiled defaults apply. `GARMIN/Settings` and `LOGS` are never **deleted**: the first is device state and the log is the crash evidence. The tree is the same shape as Wine's prefix tree, and `/tmp` survives a container restart (not a recreate) |
 | runtime log | `CIQ_LOG.YML` below the persistence root or `$HOME/.Garmin/ConnectIQ`, classified like the Wine one |
 | pointer guard | a native GTK top-level has no input child, so `xdotool getmouselocation` can report window 0 under a pointer that is inside it. For native the rectangle decides in that case; a point **outside** the window still fails, so the guard is not skipped and the blind-click pass it prevents cannot come back |
 | capture | `import -window <id>` returns **one black colour** for the native GTK window (measured: 1 colour against 203 in a root capture). `screenshot()` captures the root and crops the simulator window rectangle out of it, and refuses a single-colour result: a uniform capture cannot support a pixel verdict |
@@ -1944,10 +1996,10 @@ So a menu action now **enters clean** rather than assuming it:
 
 **Clean simulator state** therefore means, and is what a scenario is entitled to
 assume: no viewable window besides the simulator's own, no stale `$HOME/Sim-root`
-lock, and cleared app data (`GARMIN/APPS/DATA` and `TEMP`). This is the third
-instance of cross-scenario leakage in this project - after the sitemap cache
-(#402) and the shared build cache - so the state is verified at the start rather
-than trusted between scenarios.
+lock, and cleared app state (`GARMIN/APPS/DATA`, `TEMP` and `APPS/SETTINGS`).
+This is the third instance of cross-scenario leakage in this project - after the
+sitemap cache (#402) and the shared build cache - so the state is verified at the
+start rather than trusted between scenarios.
 
 ### One coordinate frame for a press
 

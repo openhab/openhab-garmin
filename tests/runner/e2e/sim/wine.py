@@ -302,22 +302,25 @@ MODE_CONNECTION_NAMES: Mapping[str, Tuple[str, ...]] = {
 #: `E2E:` stream only carries what the app chooses to print.
 CIQ_LOG_HINT = "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/LOGS/CIQ_LOG.YML"
 
-#: The app's own persistent storage, relative to the Wine prefix. The app caches
-#: the last sitemap JSON here (`SitemapStore`: ``sitemapJson``/``sitemapLabel``),
-#: and that cache outlives a scenario: without clearing it, the next scenario
-#: starts on the previous scenario's sitemap, reports
-#: ``E2E:SITEMAP;result=unchanged`` and never requests its own.
+#: The per-app state a launch must not inherit, relative to the Wine prefix. Two
+#: kinds leak across scenarios:
 #:
-#: **Only** the cache is cleared. ``GARMIN/APPS/SETTINGS`` holds the app's
-#: property table (``<APP>.SET``) and ``GARMIN/Settings`` holds device settings;
-#: removing either kills the app during initialisation
-#: (``AppSettings.getString`` dereferences a null property, ``Unexpected Type
-#: Error`` at ``AppSettings.mc:128``), so a launch "passes" on an error view and
-#: no scenario ever polls. ``LOGS`` is also left alone: ``CIQ_LOG.YML`` is the
-#: crash evidence.
+#: * ``GARMIN/APPS/DATA`` is the app's own storage, where `SitemapStore` keeps the
+#:   last sitemap JSON (``sitemapJson``/``sitemapLabel``). Left there, the next
+#:   scenario starts on the previous scenario's sitemap, reports
+#:   ``E2E:SITEMAP;result=unchanged`` and never requests its own.
+#: * ``GARMIN/APPS/SETTINGS`` holds the app's property table (``<APP>.SET``),
+#:   whose persisted values outrank the compiled defaults. An absent store now
+#:   behaves exactly like an unset one (``AppSettings.initialize`` tolerates the
+#:   null read; #417), so it is deleted like the cache instead of worked around.
+#:
+#: ``GARMIN/Settings`` (device settings) and ``GARMIN/APPS/LOGS`` are
+#: deliberately **not** in this list: the first is simulator state the harness
+#: provisions, and ``CIQ_LOG.YML`` is the crash evidence.
 APP_DATA_HINTS: Tuple[str, ...] = (
     "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/DATA",
     "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/TEMP",
+    "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS",
 )
 
 #: Set to keep the app's storage across launches, for debugging the cache itself.
@@ -4151,18 +4154,26 @@ class WineSimulatorDriver(SimulatorDriver):
         return found
 
     def clear_app_data(self) -> List[str]:
-        """Delete the app's cached sitemap and settings before a launch.
+        """Delete the app's cached sitemap and persisted property store.
 
-        The app persists the last sitemap JSON in its own storage
-        (``SitemapStore``: ``sitemapJson``/``sitemapLabel``) under
-        ``GARMIN/APPS/DATA``. That cache survives a scenario, so without this a
-        scenario inherits the previous scenario's sitemap, logs
-        ``E2E:SITEMAP;result=unchanged`` and never requests its own page — which
-        is exactly how a run looked like a navigation or protocol failure.
-        ``LOGS`` is left alone; ``CIQ_LOG.YML`` is the crash evidence.
+        Two pieces of simulator-side state survive a scenario and change what the
+        next launch does:
+
+        * `SitemapStore` persists the last sitemap JSON under ``APPS/DATA``, so a
+          scenario would inherit the previous scenario's sitemap, log
+          ``E2E:SITEMAP;result=unchanged`` and never request its own page — which
+          is exactly how a run looked like a navigation or protocol failure.
+        * the property table under ``APPS/SETTINGS`` keeps a persisted value that
+          outranks the compiled default (measured at `70ca006`: the second
+          scenario of a run polled the first one's sitemap).
+
+        Deleting the store is safe: an absent property store behaves like an unset
+        one, so the compiled defaults apply (#417). ``GARMIN/Settings`` is device
+        state the harness provisions, and ``LOGS`` holds ``CIQ_LOG.YML``, the crash
+        evidence; neither is removed.
 
         Returns the paths that were removed. ``E2E_WINE_KEEP_APP_DATA=1`` skips
-        the clear, for debugging the cache itself.
+        the clear, for debugging the cache or the store itself.
         """
         if os.environ.get(ENV_KEEP_APP_DATA, "").strip().lower() in (
             "1",
@@ -4172,7 +4183,7 @@ class WineSimulatorDriver(SimulatorDriver):
         ):
             self._record(
                 f"{ENV_KEEP_APP_DATA} is set: keeping the app's cached sitemap "
-                "and settings across launches"
+                "and property store across launches"
             )
             return []
         removed: List[str] = []
@@ -4185,9 +4196,9 @@ class WineSimulatorDriver(SimulatorDriver):
             removed.append(str(path))
         if removed:
             self._record(
-                f"cleared the app's sitemap cache before launch "
-                f"({len(removed)} path(s); APPS/SETTINGS, GARMIN/Settings and "
-                "LOGS untouched): " + ", ".join(removed)
+                f"cleared the app's cache and property store before launch "
+                f"({len(removed)} path(s); GARMIN/Settings and LOGS untouched): "
+                + ", ".join(removed)
             )
         else:
             self._record(

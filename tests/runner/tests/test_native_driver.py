@@ -145,21 +145,29 @@ def test_app_data_is_cleared_under_the_measured_tmp_root(
     """The native simulator writes /tmp/com.garmin.connectiq, not $HOME.
 
     Clearing the wrong tree left the sitemap cache in place, so a relaunched app
-    answered `unchanged` and the isolation case failed.
+    answered `unchanged` and the isolation case failed. The persisted property
+    store is cleared the same way, because an absent one behaves like an unset
+    one; device settings and the log stay.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
     root = tmp_path / "tmp" / "com.garmin.connectiq"
     data = root / "GARMIN" / "APPS" / "DATA"
     data.mkdir(parents=True)
+    store = root / "GARMIN" / "APPS" / "SETTINGS"
+    store.mkdir(parents=True)
     log = root / "GARMIN" / "APPS" / "LOGS" / "CIQ_LOG.YML"
     log.parent.mkdir(parents=True)
     log.write_text("---\n", encoding="utf-8")
+    device_settings = root / "GARMIN" / "Settings"
+    device_settings.mkdir(parents=True)
 
     driver = create_driver("native", layout=_layout(tmp_path))
     assert data in driver._app_data_dirs()
+    assert store in driver._app_data_dirs()
     assert driver._ciq_log_source() == log
-    assert all("SETTINGS" not in str(path) and "Settings" not in str(path) for path in driver._app_data_dirs())
+    assert device_settings not in driver._app_data_dirs()
+    assert all("LOGS" not in str(path) for path in driver._app_data_dirs())
 
 
 def test_the_home_connectiq_layout_is_still_searched(tmp_path: Path, monkeypatch) -> None:
