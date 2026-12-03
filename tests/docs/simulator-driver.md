@@ -852,6 +852,34 @@ An `E2E_WINE_SCREEN_RECT` pin overrides the check (the operator's rectangle wins
 when the definition is wrong). The window position is re-read immediately before
 every click, because it changes between runs.
 
+## The launch uses the keyboard only
+
+Measured A/B on the same VM, minutes apart:
+
+| head | `regression/critical-error-recovery` |
+| --- | --- |
+| `635fb99` | **passed** 159.4 s, 49 requests |
+| `731e29c` | **failed** 255.7 s, 0 requests |
+
+`731e29c` fixed the click arithmetic (the press point was made relative twice), so the
+launch's mouse variants went from raising `xdotool` exit 1 to **actually pressing** - and
+every scenario then stayed on `GlanceSitemapView`.
+
+The mechanism is the `declared hit areas (hold)` variant: it presses `onMenu` at `1,244`,
+and a **held MENU on the glance** opens a menu, after which the following
+DOWN/DOWN/RETURN selects inside that menu instead of opening the app. Before the
+arithmetic fix that variant never landed, so the launch was silently carried by the
+keyboard path.
+
+So the native launch rotation is the two keyboard variants, `keyboard keydown/keyup` first;
+a touch-only device still launches with a tap. **Scenario presses keep the pointer path**,
+which is correct now - only the launch avoids the buttons that disturb the glance.
+
+**And a fact worth recording**, because it invalidates older conclusions: the mouse press
+path was _silently unusable_ before `731e29c` - every click raised `xdotool` exit 1 - while
+the harness reported it as a variant that "produced no connection". Any conclusion drawn
+from a mouse press before that head was drawn from a click that never happened.
+
 ## Input
 
 `press` and `tap` first focus the simulator window:

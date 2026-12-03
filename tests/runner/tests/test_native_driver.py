@@ -510,8 +510,16 @@ def test_the_plan_targets_the_menu_for_every_transition() -> None:
             assert keys[-1] == "Return"
 
 
-def test_the_native_launch_tries_the_key_hold_first(tmp_path: Path) -> None:
-    """Measured: plain XTEST taps do nothing and the hold opens the app."""
+def test_the_native_launch_uses_the_keyboard_only(tmp_path: Path) -> None:
+    """Measured A/B: `635fb99` passed (49 requests) and `731e29c` failed (0).
+
+    `731e29c` fixed the click arithmetic so the mouse variants actually pressed — and a
+    **held MENU on the glance** (the `declared hit areas (hold)` variant presses `onMenu`)
+    opens a menu, after which DOWN/DOWN/RETURN selects inside it instead of opening the
+    app. Before that fix the mouse variants never landed, so the launch was silently
+    carried by the keyboard. The launch therefore uses the keyboard only; scenario presses
+    keep the pointer path, which is now correct.
+    """
     from e2e.config import find_device
 
     driver = create_driver("native", layout=_layout(tmp_path))
@@ -519,10 +527,20 @@ def test_the_native_launch_tries_the_key_hold_first(tmp_path: Path) -> None:
     assert plans[0][0] == "keyboard keydown/keyup"
     assert {plan[0] for plan in plans} == {
         "keyboard keydown/keyup",
-        "declared hit areas (hold)",
         "keyboard taps",
-        "declared hit areas",
     }
+    assert not any("declared hit areas" in plan[0] for plan in plans), (
+        "no mouse variant may run during the launch"
+    )
+
+
+def test_a_touch_only_device_still_launches_with_a_tap(tmp_path: Path) -> None:
+    """The keyboard-only rule must not strand a device that has no buttons."""
+    from e2e.config import find_device
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    plans = driver._launch_plans(find_device("venu2"))
+    assert plans and plans[0][1] == "tap"
 
 
 def test_pixel_dump_parsing_and_canvas_detection() -> None:

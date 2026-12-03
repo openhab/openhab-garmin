@@ -738,22 +738,33 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         self._ensure_clean_menu_state(self._require_window(), where="simulator start")
 
     def _launch_plans(self, device):  # type: ignore[no-untyped-def]
-        """Try the keydown/keyup hold first on native.
+        """Launch with the **keyboard only**; no mouse variant.
 
-        Measured on the VM: plain XTEST key taps do nothing to this window and
-        declared hit areas were refused by the old pointer guard, while the
-        keydown/keyup hold opened the app. Keep the other variants as fallbacks.
+        Measured A/B on the same VM, minutes apart: `regression/critical-error-recovery`
+        passed at `635fb99` (49 requests) and failed at `731e29c` (0 requests) — the head
+        that fixed the click arithmetic so the mouse variants *actually press* instead of
+        raising `xdotool` exit 1 and being skipped. Every scenario then stayed on
+        `GlanceSitemapView`.
+
+        The mechanism: the rotation included `declared hit areas (hold)`, which presses
+        `onMenu` at `1,244`, and a **held MENU on the glance** opens a menu — after which
+        the following DOWN/DOWN/RETURN selects inside that menu instead of opening the
+        app. Before the arithmetic fix these variants never landed, so the launch was
+        silently carried by the keyboard path; the mouse path has been unusable since it
+        was written, and every "mouse press produced no connection" observation before
+        `731e29c` was drawn from clicks that never happened.
+
+        Scenario presses still use the mouse — the pointer path is correct now — but the
+        launch does not, and a touch-only device still launches with a tap.
         """
         plans = super()._launch_plans(device)
         if not device.supports_buttons:
             return plans
-        order = {
-            "keyboard keydown/keyup": 0,
-            "declared hit areas (hold)": 1,
-            "keyboard taps": 2,
-            "declared hit areas": 3,
-        }
-        return sorted(plans, key=lambda plan: order.get(plan[0], 99))
+        keyboard = [
+            plan for plan in plans if plan[1] in ("keyboard", "keyboard-hold")
+        ]
+        order = {"keyboard keydown/keyup": 0, "keyboard taps": 1}
+        return sorted(keyboard, key=lambda plan: order.get(plan[0], 99))
 
     # -- capture and geometry ---------------------------------------------
     def _root_capture(self, path: Path) -> Path:
