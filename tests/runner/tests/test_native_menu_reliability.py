@@ -1110,6 +1110,82 @@ def test_the_default_click_target_is_the_top_level(
     assert "top level" in log
 
 
+def test_the_click_log_names_the_screen_point_and_not_the_window_point(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `70ca006`: the log printed `screen (356,145)` for a click at
+    `(735,387)`.
+
+    `(356,145)` are the **window** coordinates the click is delivered with, and the
+    window sits at `+379+242`, so the screen point is `(735,387)` - which is what
+    `getmouselocation` reported in the same line. A log whose job is to disambiguate
+    frames must not print both frames' points as one pair of numbers.
+    """
+    driver, sent = _click_target_driver(
+        tmp_path, monkeypatch, top=(379, 242), child=(378, 241)
+    )
+    monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "top")
+
+    driver._click_at("2097164", 356, 145, action="press ENTER")
+
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "screen (735,387)" in log, log
+    assert "screen (356,145)" not in log, "the window point is not a screen point"
+
+
+def test_a_scenario_press_prefers_the_keysym_and_leaves_menu_on_the_hit_area(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `70ca006`: the pointer was verified and the app still ignored it.
+
+    The failing step said "the app reported no input derived from the press:
+    mechanism=mouse (simulator window 2097164 at (356,145), pointer verified)", and
+    `getmouselocation` put the pointer at exactly `+379+242 + (356,145)`. Keys at the
+    same head reached the app on every launch attempt, so navigation presses use the
+    keyboard and a control without a keysym keeps the click.
+
+    `MENU` stays on the declared hit area because its binding (`ctrl+m`) is the
+    *simulator's* accelerator, not the watch's button.
+    """
+    from e2e.sim.wine import Button, ScreenRect, SimulatorKey
+
+    driver, _commands = _mouse_press_driver(
+        tmp_path, monkeypatch, canvas=(457, 389), press_point=(356, 145)
+    )
+    pressed = SimulatorKey(
+        button=Button.MENU,
+        location=ScreenRect(x=1, y=244, width=44, height=66),
+        source="onMenu",
+    )
+
+    class _Definition:
+        display = ScreenRect(x=77, y=146, width=260, height=260)
+
+        def key_for(self, button):  # noqa: ANN001
+            return pressed if button is Button.MENU else None
+
+    driver._definition = _Definition()
+    keys: List[str] = []
+    clicks: List[str] = []
+
+    def send_keys(window, button, keysym, count, why, hold=False):  # noqa: ANN001
+        keys.append(f"{button.value} {keysym}")
+
+    def click_declared(window, key, count=1, hold=False):  # noqa: ANN001
+        clicks.append(key.button.value)
+
+    monkeypatch.setattr(driver, "_send_keys", send_keys)
+    monkeypatch.setattr(driver, "_click_declared_key", click_declared)
+
+    for button in (Button.ENTER, Button.UP, Button.DOWN, Button.BACK, Button.MENU):
+        driver.press(button)
+
+    assert keys == ["ENTER Return", "UP Up", "DOWN Down", "BACK Escape"], (
+        "a proven keysym is the delivered path on this build"
+    )
+    assert clicks == ["MENU"], "the accelerator is not the device button"
+
+
 def test_the_guest_menu_bar_yields_its_labels(tmp_path: Path, monkeypatch) -> None:
     """Measured at `9edcbc2`: the guest's strip read as `1 label run [0-446]`.
 

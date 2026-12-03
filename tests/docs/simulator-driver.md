@@ -221,8 +221,8 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `prepare` | implemented | Validates the external tools and copies the PRG. Runs before anything touches Wine. |
 | `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, `simulator.ini`, simulator-window wait, property seeding and `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
 | `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). |
-| `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling click, key tap, keydown/keyup and mouse hold. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. |
+| `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
@@ -872,13 +872,47 @@ arithmetic fix that variant never landed, so the launch was silently carried by 
 keyboard path.
 
 So the native launch rotation is the two keyboard variants, `keyboard keydown/keyup` first;
-a touch-only device still launches with a tap. **Scenario presses keep the pointer path**,
-which is correct now - only the launch avoids the buttons that disturb the glance.
+a touch-only device still launches with a tap, and scenario presses prefer the keyboard
+(see below).
 
 **And a fact worth recording**, because it invalidates older conclusions: the mouse press
 path was _silently unusable_ before `731e29c` - every click raised `xdotool` exit 1 - while
 the harness reported it as a variant that "produced no connection". Any conclusion drawn
 from a mouse press before that head was drawn from a click that never happened.
+
+### Keys are delivered; synthetic clicks at device coordinates are not
+
+Measured at `70ca006`, and it is a property of the build, not of a scenario:
+
+```
+click target: window 2097164 (top level) at window (356,145); screen (735,387);
+  getmouselocation reports window 4194566 at (735,387)
+FAILED step 4 (press): press ENTER x1: the app reported no input derived from the press:
+  mechanism=mouse (simulator window 2097164 at (356,145), pointer verified)
+```
+
+The pointer was at exactly `+379+242 + (356,145) = (735,387)` - the arithmetic and the
+delivery were right, and the app ignored the click. At the same head, every launch attempt
+reached the app through `keydown/keyup` on `Down` and `Return`. So on the native build
+**keys are delivered and synthetic clicks at device coordinates are not**, and navigation
+uses the keyboard:
+
+| button | keysym | path |
+| --- | --- | --- |
+| `UP`, `DOWN` | `Up`, `Down` | keyboard |
+| `ENTER` | `Return` | keyboard |
+| `BACK` | `Escape` | keyboard |
+| `MENU`, `START` | none | declared hit area (click) |
+
+`MENU` and `START` stay on the hit area on purpose: their bindings (`ctrl+m`, `ctrl+s`) are
+the **simulator's own accelerators**, so sending them would open the simulator's menu
+instead of pressing the watch's button. A control with no keysym keeps the corrected click,
+and the click is measured like any other press - a click that the app ignores still fails
+the step.
+
+The two builds are not interchangeable here, so the keysym set lives per driver
+(`_proven_keysym`): the native driver widens it, Wine's keeps its two, and neither claims a
+keysym it has not seen work.
 
 ## Input
 
@@ -910,9 +944,10 @@ declares each physical button as a rectangle with a behaviour, for example
 ```
 
 `press` maps the semantic button (`onSelect` → `ENTER`, `previousPage` → `UP`,
-`nextPage` → `DOWN`, `onBack` → `BACK`, `onMenu` → `MENU`) and **clicks the
-declared rectangle**, with `isHold` producing a press-and-hold (mouse down,
-`HOLD_MS`, mouse up).
+`nextPage` → `DOWN`, `onBack` → `BACK`, `onMenu` → `MENU`) and delivers it by the path the
+driver has proven: a keysym where one is proven ("Keys are delivered; synthetic clicks at
+device coordinates are not"), otherwise a **click of the declared rectangle**, with
+`isHold` producing a press-and-hold (mouse down, `HOLD_MS`, mouse up).
 
 The declared rectangles are already in the window's **client space**, so there
 is no window-size scaling. Measured on the guest: the client area is
@@ -1118,7 +1153,10 @@ The answer is a loop, not a better single sequence:
 1. **Cycle the four delivery variants** — declared hit areas, keyboard taps,
    keydown/keyup held 50 ms, and a held mouse button — as cheap alternatives
    inside the loop, not as one-shot attempts. The variant does not appear to
-   matter; retrying the same one is what succeeded on the guest.
+   matter; retrying the same one is what succeeded on the guest. On native the
+   rotation is the two keyboard variants only (see "The launch uses the keyboard
+   only"): there the mouse variants did not merely fail, they disturbed the
+   glance.
 
 Each retry logs its index, elapsed time, variant, the `E2E:CONNECTION` state and
 the view, so the flakiness is data in the log:
@@ -1400,7 +1438,7 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | pointer guard | a native GTK top-level has no input child, so `xdotool getmouselocation` can report window 0 under a pointer that is inside it. For native the rectangle decides in that case; a point **outside** the window still fails, so the guard is not skipped and the blind-click pass it prevents cannot come back |
 | capture | `import -window <id>` returns **one black colour** for the native GTK window (measured: 1 colour against 203 in a root capture). `screenshot()` captures the root and crops the simulator window rectangle out of it, and refuses a single-colour result: a uniform capture cannot support a pixel verdict |
 | device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
-| launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app; declared hit areas remain as fallbacks |
+| launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app. The rotation is the two keyboard variants only — the mouse variants were removed at `70ca006` because a held MENU from them opens a menu over the glance (see "The launch uses the keyboard only") |
 | language | the ini is read back after writing: `eng` must have no `Language` key and a requested code must have its numeric index, or the start fails instead of running in a stale language |
 | connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. Each of the two selections is driven **and proven separately**: any viewable popup is closed first, `Settings` is opened and observed (accelerator tap, then Alt held, then a **mouse click on the label read out of the window capture** - see "The menu never opened" below), and the popup is closed and re-checked before the next selection. Nothing is sent into a menu that is not open — exhausting the retries fails the step naming the window list, the focus state, the active window, the window manager and the variants that were tried |
 

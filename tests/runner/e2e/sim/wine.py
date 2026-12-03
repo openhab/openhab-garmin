@@ -187,6 +187,10 @@ PRESS_EVIDENCE_EVENTS: Tuple[str, ...] = ("INPUT", "SELECT", "COMMAND", "FOCUS")
 #: Keyboard keysyms the guest has proven this simulator honours. The select
 #: path (declared hit areas) works as well; the keyboard is preferred for
 #: navigation because it needs no coordinates.
+#:
+#: A driver whose build has proven more keys overrides :meth:`_proven_keysym`
+#: rather than editing this mapping: the two builds do not deliver input the
+#: same way, and a keysym proven on one is not evidence for the other.
 PROVEN_KEYSYMS: Mapping[Button, str] = {
     Button.UP: "Up",
     Button.DOWN: "Down",
@@ -2904,6 +2908,17 @@ class WineSimulatorDriver(SimulatorDriver):
         """The copied simulator log in the artifacts, once collected."""
         return self._ciq_log
 
+    def _proven_keysym(self, button: Button) -> Optional[str]:
+        """The keysym this driver's build has proven for ``button``, if any.
+
+        A press path picks this over a declared hit area because it needs no
+        coordinates. The two simulator builds are not interchangeable here: on
+        the native build keys are delivered and synthetic clicks at device
+        coordinates are not (measured, see ``tests/docs/simulator-driver.md``),
+        so the native driver widens this set and Wine's does not.
+        """
+        return PROVEN_KEYSYMS.get(button)
+
     def press(
         self, button: Button, count: int = 1, *, mechanism: Optional[str] = None
     ) -> None:
@@ -2918,6 +2933,7 @@ class WineSimulatorDriver(SimulatorDriver):
         default a proven keysym wins over a click for navigation, then the
         declared hit area, then the bound keysym.
         """
+
         device = self._require_started()
         if not device.supports_buttons:
             raise DriverError(
@@ -2935,7 +2951,7 @@ class WineSimulatorDriver(SimulatorDriver):
             return
 
         if mechanism in ("keyboard", "keyboard-hold"):
-            keysym = PROVEN_KEYSYMS.get(button) or self._keys.get(button)
+            keysym = self._proven_keysym(button) or self._keys.get(button)
             if not keysym:
                 raise DriverError(f"no keysym is bound for {button.value}")
             self._send_keys(
@@ -2959,7 +2975,7 @@ class WineSimulatorDriver(SimulatorDriver):
             )
             return
 
-        proven = PROVEN_KEYSYMS.get(button)
+        proven = self._proven_keysym(button)
         if proven:
             # The guest proved the simulator honours these keys, and they need
             # no coordinates; the declared hit area is the alternative path.

@@ -65,10 +65,10 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from ..sdk import require_native_simulator
-from .base import CONNECTION_TRACE_MODES, DriverError
+from .base import Button, CONNECTION_TRACE_MODES, DriverError
 from .menubar import MENU_BAR_HEIGHT, describe_runs, ink_runs, settings_point
 from .menus import (
     connection_menu_selections,
@@ -80,6 +80,7 @@ from .wine import (
     ENV_KEY_PREFIX,
     KEY_HOLD_S,
     MODE_INI_VALUES,
+    PROVEN_KEYSYMS,
     ScreenRect,
     WineSimulatorDriver,
     coordinate_mapper,
@@ -198,6 +199,25 @@ ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
 #: ``absolute`` remain escape hatches, and activation is now logged before every attempt
 #: so a passing and a failing run can be compared directly.
 DEFAULT_CLICK_WINDOW = "top"
+
+#: Keysyms this build has proven, on top of the two the shared Driver proved.
+#:
+#: Measured at `70ca006`: the launch reached the app on every run through
+#: `keydown/keyup` on `Down` and `Return`, and at the same head a scenario press
+#: of `ENTER` failed with "the app reported no input derived from the press:
+#: mechanism=mouse ... pointer verified" while the pointer sat at the right point
+#: (`(735,387)` for window `+379+242` and a declared `(356,145)`). Keys are
+#: delivered on this build; synthetic clicks at device coordinates are not.
+#:
+#: `MENU` and `START` are absent on purpose. Their bindings (`ctrl+m`, `ctrl+s`)
+#: are the simulator's own accelerators, not the watch's buttons, so pressing
+#: them opens the simulator's menu rather than the device's — they stay on the
+#: declared hit area, and their clicks are measured like any other.
+NATIVE_PROVEN_KEYSYMS: Mapping[Button, str] = {
+    **PROVEN_KEYSYMS,
+    Button.ENTER: "Return",
+    Button.BACK: "Escape",
+}
 
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
 #: pixel of the strip and require this fraction of the samples to have changed
@@ -489,6 +509,26 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     #: Measured on the native build: a plain XTEST tap does nothing and only the
     #: keydown/keyup hold reaches the app, so every key press is held.
     keyboard_hold: bool = True
+
+    def _proven_keysym(self, button: Button) -> Optional[str]:
+        """Keys the native build has proven, which is more than Wine's two.
+
+        Measured at `70ca006`: the launch reached the app on every run through
+        ``keydown/keyup`` on `Down` and `Return`, while the same head's scenario
+        press of `ENTER` failed with "the app reported no input derived from the
+        press: mechanism=mouse, pointer verified" - the pointer was at the right
+        point, `(735,387)` for a window at `+379+242` and a declared `(356,145)`,
+        and the app simply ignored the synthetic click. So on this build keys
+        are delivered and synthetic device clicks are not; navigation uses the
+        keyboard and the click stays as the fallback for a control with no
+        keysym.
+
+        `MENU` and `START` deliberately stay on the declared hit area: their
+        bindings (`ctrl+m`, `ctrl+s`) are the *simulator's* accelerators, not the
+        device button, so sending them would open the simulator's own menu
+        instead of pressing the watch's button.
+        """
+        return NATIVE_PROVEN_KEYSYMS.get(button)
     provisions_language: bool = True
 
     def __init__(
@@ -1334,9 +1374,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         self._run(command, check=True, action=f"{action} (click window {target})")
         location = self._mouse_location()
         kind = "content child" if target != str(window) else "top level"
+        # The screen point is the window origin plus the window point; the raw
+        # ``x``/``y`` are window-relative, so logging them as "screen" would name
+        # two different frames with one pair of numbers.
+        screen_x = geometry.get("x", 0) + int(x)
+        screen_y = geometry.get("y", 0) + int(y)
         detail = (
             f"click target: window {target} ({kind}) at window "
-            f"({window_x},{window_y}); screen ({x},{y})"
+            f"({window_x},{window_y}); screen ({screen_x},{screen_y})"
         )
         if location is not None:
             detail += (
