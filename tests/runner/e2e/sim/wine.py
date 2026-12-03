@@ -222,6 +222,17 @@ DEFAULT_KEYS: Mapping[Button, str] = {
     Button.MENU: "ctrl+m",
 }
 
+#: How long ``wait_ready`` waits for the app's first sitemap attempt.
+#:
+#: Measured at `70ca006`: five native runs failed step 1 with "expected at least N
+#: request(s) within 30 s" while the same suite served `81`, `151`, `91`, `86` and
+#: `151` requests in the runs that got further - so the app polls, it had just not
+#: started when the first count began. Readiness returned as soon as a view existed.
+FIRST_POLL_TIMEOUT_S = 30.0
+
+#: How often the first-poll wait re-reads the console stream.
+FIRST_POLL_INTERVAL_S = 0.25
+
 #: Action names ``simulator.json`` may use for each semantic button.
 _SIMULATOR_KEY_ACTIONS: Mapping[str, Button] = {
     "up": Button.UP,
@@ -1588,6 +1599,9 @@ class WineSimulatorDriver(SimulatorDriver):
     #: and using the simulator's own default. ``can_provision_language()`` is the
     #: precise question, because this is per language and not per driver.
     provisions_language: bool = True
+    #: Readiness waits this long for the app's first ``E2E:SITEMAP``. A test sets it
+    #: to 0 and drives the wait itself; see ``_wait_for_first_poll``.
+    first_poll_timeout_s: float = FIRST_POLL_TIMEOUT_S
 
     def __init__(
         self,
@@ -1963,10 +1977,64 @@ class WineSimulatorDriver(SimulatorDriver):
                 f"(`BleState`/`WifiState` in the ini, or the menu state under "
                 f"`--driver native`) and the app's own log at {self.console_log}."
             )
+        self._wait_for_first_poll(parsed, modes)
         self._record_device_title()
         self._verify_window_geometry()
         if language_error:
             raise DriverError(language_error)
+
+    def _wait_for_first_poll(
+        self, parsed: Sequence[TraceEvent], modes: Sequence[Optional[str]]
+    ) -> None:
+        """Require the app's first sitemap attempt before the scenario starts.
+
+        ``E2E:SITEMAP`` is emitted per attempt, so the event means the app has
+        already asked the server for its page (or decided from its cache). A launch
+        that returned as soon as a view existed let the scenario's first
+        ``wait_for_request`` race the app's first timer tick: at `70ca006` five
+        native runs failed step 1 with "expected at least N request(s) within 30 s"
+        while serving 81-151 requests overall.
+
+        An app that reports ``OFFLINE`` does not poll, so the wait is skipped there
+        and says why rather than burning the budget on a run that cannot satisfy it.
+        A driver with a zero budget (tests) does not wait at all.
+        """
+        if self.first_poll_timeout_s <= 0:
+            return
+        if modes and modes[-1] == "OFFLINE":
+            self._record(
+                "first poll: not applicable, the app reports OFFLINE and does not "
+                "poll"
+            )
+            return
+        started = time.monotonic()
+        limit = started + self.first_poll_timeout_s
+        while time.monotonic() < limit:
+            for event in parse_lines(list(self.events())):
+                if event.event == "SITEMAP":
+                    self._record(
+                        "first poll: "
+                        f"E2E:SITEMAP;result={event.get('result')} after "
+                        f"{time.monotonic() - started:.1f} s of readiness"
+                    )
+                    return
+            process = self._app_process
+            if process is not None and process.poll() is not None:
+                self._record(
+                    "first poll: the app exited before its first sitemap attempt "
+                    f"(code {process.returncode})"
+                )
+                return
+            time.sleep(FIRST_POLL_INTERVAL_S)
+        raise DriverError(
+            f"the app made no sitemap attempt within {self.first_poll_timeout_s:.0f} s "
+            "of becoming ready.\n"
+            f"mode(s) reported: {list(modes) or ['<none>']}. Readiness waits for the "
+            "first E2E:SITEMAP so a scenario's request counts start from a poll the "
+            "app has made; a run that never polls here would fail every request "
+            "assertion later as `no request matching ...`, which misdescribes the "
+            f"cause. The console log is {self.console_log}."
+        )
 
     def _record_ini_language_after_start(self) -> None:
         """Record what ``simulator.ini`` says after the simulator started.

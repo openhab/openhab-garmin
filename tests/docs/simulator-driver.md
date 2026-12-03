@@ -1701,6 +1701,25 @@ misdescribe it, and where to look (the simulator's `BleState`/`WifiState`, the m
 state under `--driver native`, and the app's console log). The launch fixtures in
 `test_wine_driver.py` now model a real launch by including a `CONNECTION` line.
 
+### Readiness requires the first sitemap attempt
+
+Measured at `70ca006`: five native runs failed **step 1** with `expected at least N
+request(s) within 30 s`, while the same suite served `81`, `151`, `91` and `151`
+requests in the runs that got further. The app polls; it had simply not started when
+the scenario's first count began, because readiness returned as soon as a view
+existed.
+
+`wait_ready` now waits (up to `FIRST_POLL_TIMEOUT_S` = 30 s) for the first
+`E2E:SITEMAP` event before the scenario starts, so every later `wait_for_request`
+counts from a poll the app has already made. The event is emitted per attempt, so it
+means the app has already asked the server for its page. It is not a timing guess:
+either the poll happened, and is recorded with its result, or readiness fails naming
+the missing poll instead of letting a later `no request matching ...` misdescribe it.
+
+An app that reports `OFFLINE` does not poll, so the wait is skipped there and the log
+says why. `first_poll_timeout_s` is the budget; the driver unit tests set it to zero
+and drive the trace themselves.
+
 ### Declared hit areas are in window pixels, not screen pixels
 
 Measured at `e03b878`: `ble-offline` reached the offline-command press and failed

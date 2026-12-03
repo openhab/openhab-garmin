@@ -2033,6 +2033,9 @@ def _ready_driver(
     driver._window = "42"
     driver._window_name = lambda window: title  # type: ignore[method-assign]
     driver._app_process = _IdleApp()  # type: ignore[assignment]
+    #: Readiness waits for the first ``E2E:SITEMAP``; these tests drive the trace
+    #: themselves, so the wait would only add its budget to every call.
+    driver.first_poll_timeout_s = 0.0
     settings = load_settings("default").with_overrides({"url_0": url})
     driver._settings = settings
     return driver
@@ -2189,6 +2192,68 @@ def test_readiness_allows_a_deliberate_config_error_view(tmp_path: Path) -> None
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=2"),
     ]
     driver.wait_ready(5.0)
+
+
+def test_readiness_waits_for_the_first_sitemap_attempt(tmp_path: Path) -> None:
+    """Measured at `70ca006`: five runs failed step 1 with "expected at least N
+    request(s) within 30 s" while serving 81-151 requests overall.
+
+    Readiness returned as soon as a view existed, so the scenario's first count began
+    before the app had polled at all. `E2E:SITEMAP` is emitted per attempt, so it is
+    the evidence that the app has already asked for its page.
+    """
+    driver = _ready_driver(tmp_path, language="eng")
+    driver.first_poll_timeout_s = 5.0
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+        (0.0, "E2E:SITEMAP;result=success;code=-;bytes=4200"),
+    ]
+
+    started = time.monotonic()
+    driver.wait_ready(5.0)
+
+    assert time.monotonic() - started < 5.0, "the poll is there; nothing to wait for"
+    assert "first poll: E2E:SITEMAP;result=success" in _driver_log(driver)
+
+
+def test_readiness_skips_the_first_poll_when_the_app_is_offline(
+    tmp_path: Path,
+) -> None:
+    """An offline app does not poll, so the wait would only burn its budget."""
+    driver = _ready_driver(tmp_path, language="eng")
+    driver._mode = "offline"
+    driver.first_poll_timeout_s = 30.0
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=OFFLINE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    started = time.monotonic()
+    driver.wait_ready(5.0)
+
+    assert time.monotonic() - started < 2.0, "offline must not wait for a poll"
+    assert "first poll: not applicable" in _driver_log(driver)
+
+
+def test_readiness_fails_when_no_sitemap_attempt_arrives(tmp_path: Path) -> None:
+    """The failure names the missing poll instead of a later "no request matching"."""
+    driver = _ready_driver(tmp_path, language="eng")
+    driver.first_poll_timeout_s = 0.3
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(5.0)
+
+    message = str(error.value)
+    assert "no sitemap attempt" in message
+    assert "no request matching" in message, "say what it would have looked like later"
 
 
 # ---------------------------------------------------------------------------
