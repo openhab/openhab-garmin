@@ -803,9 +803,14 @@ digests:
 | shim base | `python:3.12-slim-bookworm` | stdlib-only shim |
 
 `python -m e2e pin-images --write` copies those pins into `tests/compose/.env`
-(which is git-ignored because it also carries a machine-specific SDK path).
-`--check` fails when a pin is missing or has drifted from `config/openhab.version`,
-and `validate-compose --check-pins` combines both checks.
+(which is git-ignored because it also carries a machine-specific SDK path). It
+updates an existing `.env` in place, so the `CIQ_SDK_HOST_PATH`,
+`CIQ_FONTS_HOST_PATH` and `CIQ_DEVICES_HOST_PATH` values survive; only a missing
+file is created from `.env.example`, and that copy has those paths **empty**, so
+re-enter them or the next `docker compose up` fails with
+`monkeyc: Invalid device id specified`. `--check` fails when a pin is missing or
+has drifted from `config/openhab.version`, and `validate-compose --check-pins`
+combines both checks.
 
 To bump a version: change the tag _and_ digest in `config/openhab.version` (or run
 `pin-images --write --refresh` after editing the tag), record the resolution date

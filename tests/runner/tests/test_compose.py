@@ -496,6 +496,37 @@ def test_pin_images_writes_a_checkable_env(tmp_path: Path) -> None:
     assert "COMPOSE_PROFILES=stable" in text
 
 
+def test_pin_images_keeps_the_host_paths_of_an_existing_env(tmp_path: Path) -> None:
+    """`--write` must not blank the machine-specific SDK/font/device paths.
+
+    Rebuilding the file from `.env.example` did exactly that, and the next
+    container start failed with `monkeyc: Invalid device id specified: 'fenix7'`.
+    """
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0\n"
+        "CIQ_FONTS_HOST_PATH=/home/operator/.Garmin/ConnectIQ/Fonts\n"
+        "CIQ_DEVICES_HOST_PATH=/home/operator/ConnectIQ/Devices\n"
+        "COMPOSE_PROFILES=stable\n"
+        "OPENHAB_STABLE_IMAGE=openhab/openhab:5.2.5-debian\n",
+        encoding="utf-8",
+    )
+
+    resolved = compose_module.pin_images(
+        write=True,
+        env_path=env_path,
+        resolver=lambda repository, tag: "sha256:" + "0" * 64,
+    )
+
+    text = env_path.read_text(encoding="utf-8")
+    assert "CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0" in text
+    assert "CIQ_FONTS_HOST_PATH=/home/operator/.Garmin/ConnectIQ/Fonts" in text
+    assert "CIQ_DEVICES_HOST_PATH=/home/operator/ConnectIQ/Devices" in text
+    assert "COMPOSE_PROFILES=stable" in text
+    for key, value in resolved.items():
+        assert f"{key}={value}" in text
+
+
 def test_check_pins_flags_unpinned_images(tmp_path: Path) -> None:
     env_path = tmp_path / ".env"
     env_path.write_text("OPENHAB_STABLE_IMAGE=openhab/openhab:5.2.5-debian\n", encoding="utf-8")
