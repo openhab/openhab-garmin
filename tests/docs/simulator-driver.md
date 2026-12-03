@@ -1441,34 +1441,32 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
-### Which window receives the click: explicit, and resolved once
+### Which window receives the click: a measurement switch, not the default
 
-Measured at `285a945`: with an explicit `xdotool mousemove --window <id> … click 1`,
-`smoke/launch-and-poll` reaches its golden and `connection-ble-wifi` passed twice
-(181.1 s and 184.6 s) - the first repeatable green transition run on native. An
-absolute move was never putting the click on the button.
+`E2E_NATIVE_CLICK_WINDOW=top|child` moves **and clicks** through
+``xdotool mousemove --window <id> <x> <y> click 1`` instead of moving absolutely and
+letting X pick the window under the pointer. Empty, or ``absolute``, is the default.
 
-Two faults in the first attempt at it, both now fixed:
+Measured at `285a945`, with that default:
 
-- **negative coordinates.** `mousemove --window 4195028 -24 -98` came from subtracting
-  the top level's origin from a point that was already window-relative. `--window <id>`
-  interprets its coordinates relative to _that_ window, so the point is used unchanged
-  for the top level and converted only when the child is the target - and a negative
-  result is now refused with the point, the window and its geometry rather than left to
-  `xdotool`'s exit 1;
-- **a target that moved between calls.** `4195028` is not the content child recorded at
-  readiness (`4194566`): re-resolving per press picked a menu popup that happened to
-  cover the canvas at that moment. The input window is resolved **once**, at readiness,
-  logged in the same line as the window descriptions, and reused for every press:
+- `smoke/launch-and-poll` reached its golden step with **both** targets;
+- `extended/connection-ble-wifi` **passed twice** (181.1 s, 184.6 s) - the first
+  repeatable green transition run on native.
+
+A later revision converted the coordinates per target (the child's own origin instead of
+the top level's) and made `top` the default; **both targets then failed at step 0**, so
+that conversion is reverted rather than tuned, and the switch is back to exactly the
+implementation that was measured. The lesson is the one this branch keeps teaching:
+the working configuration was measured, not derived, and a "more correct" frame that
+loses a green run is not more correct.
+
+The ``click target:`` line stays on every press that uses the switch, so which window
+received the event is never a matter of inference:
 
 ```text
-simulator windows: 3 permanent viewable child(ren) […] ; input window 4194566, resolved once here and reused for every press
-click target: window 4194566 (content child, resolved at readiness) at window (23,338); window 4194566: 448x609 at +378+241
+click target: window 4194566 (content child) at window (21,336); screen (401,579);
+getmouselocation reports window 4194566 at (401,579)
 ```
-
-The default is `top` - the window this driver activates, and the frame every
-coordinate here is measured in - with `child` and `absolute` as escape hatches. Every
-press states its choice, so this cannot be reintroduced silently.
 
 ### Which window receives input: two switches instead of a theory
 
