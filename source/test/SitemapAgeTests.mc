@@ -10,8 +10,11 @@ import Toybox.Test;
  * force "fresh", a positive one "stale", and zero must leave the raw age
  * unchanged. Negative values are deliberate, not an error.
  *
- * They do not test the clock, the property read or the error classification;
- * those stay in the E2E tier, which runs the real app.
+ * They do not test the clock or the error classification; those stay in the
+ * E2E tier, which runs the real app. The property read is pinned here for the
+ * absent-key case only: the property is undeclared outside the harness
+ * override, and reading an undeclared property raises rather than returning
+ * null (#442).
  */
 (:test)
 class SitemapAgeTests {
@@ -54,6 +57,18 @@ class SitemapAgeTests {
         Test.assertMessage( ! SitemapStore.isAgeWithinExpiry(
                 0, 60, BaseConfig.STATE_EXPIRATION_TIME ),
             "even a just-received sitemap is stale with a positive offset" );
+        return true;
+    }
+
+    // The unit build has no harness settings override, so the E2E-only
+    // property is undeclared here. Properties.getValue() raises for that
+    // case; the seam must report "no offset" instead of letting the
+    // exception escape into the sitemap error handler.
+    (:test)
+    static function anAbsentOffsetPropertyYieldsZero( logger as Test.Logger ) as Boolean {
+        logger.debug( "reading the undeclared e2e age offset" );
+        Test.assertEqualMessage( 0, SitemapStore.sitemapAgeOffsetSeconds(),
+            "an absent offset property must yield zero" );
         return true;
     }
 

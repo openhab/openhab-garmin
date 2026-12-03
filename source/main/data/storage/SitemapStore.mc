@@ -195,8 +195,14 @@ class SitemapStore  {
      *
      * The property is deliberately absent from ``resources/settings``: that
      * file ships in release builds and would expose the setting in Garmin's
-     * app settings. Only the generated override declares it. Release builds
-     * return a constant zero offset and apply no offset arithmetic.
+     * app settings. Only the generated override declares it, which means it
+     * is undeclared in every other scenario. Reading an undeclared property
+     * raises "Key does not exist in Application Properties" rather than
+     * returning null, so the read is guarded: an absent key means "no
+     * offset". Without the guard, the exception escaped from isSitemapFresh()
+     * through the sitemap error handler and terminated the app before the
+     * error view could be shown (#442). Release builds return a constant zero
+     * offset and apply no offset arithmetic.
      */
 
     // Pure age arithmetic without a clock or a property read, so the unit
@@ -226,15 +232,21 @@ class SitemapStore  {
     }
 
     // Debug-only offset read. The property is declared only in the harness
-    // settings override; in a normal build Properties.getValue() returns null
-    // and the offset is zero.
+    // settings override. An undeclared property raises instead of returning
+    // null, so a catchable failure is treated as "no offset"; this is the
+    // normal case for every scenario that does not use the seam. Public so
+    // the unit tier can pin the absent-key path.
     (:debug)
-    private static function sitemapAgeOffsetSeconds() as Number {
-        var offset = Properties.getValue( "e2eSitemapAgeOffsetSeconds" ) as Number?;
-        return offset != null ? offset : 0;
+    public static function sitemapAgeOffsetSeconds() as Number {
+        try {
+            var offset = Properties.getValue( "e2eSitemapAgeOffsetSeconds" ) as Number?;
+            return offset != null ? offset : 0;
+        } catch( ex ) {
+            return 0;
+        }
     }
     (:release)
-    private static function sitemapAgeOffsetSeconds() as Number {
+    public static function sitemapAgeOffsetSeconds() as Number {
         return 0;
     }
 
