@@ -188,13 +188,15 @@ ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
 
 #: The window a click is delivered to when the switch is unset: ``top``.
 #:
-#: Measured at `42d1076`: with ``top``, `launch-and-poll` reaches its golden step and
-#: `connection-ble-wifi` passed twice (238.0 s, 248.6 s), with
-#: `menu opened by tap on attempt 1: viewable window(s) [6302967]`. With ``child`` as the
-#: default, three consecutive runs failed at step 4 with `0 newly viewable`. The earlier
-#: reading of the pointer evidence (`4194566`, the content child) led to ``child``; the
-#: runs say the simulator reads the press from its **top-level** window, and the runs win.
-#: ``child`` and ``absolute`` remain as escape hatches.
+#: **Not established as a fix.** At `42d1076`, `top` passed twice and `child` failed
+#: three times - but at `4c20d37` the default ``top`` failed `connection-ble-wifi` twice
+#: with the *same* signature as `child` (`menu bar strip: unchanged`, `0 newly
+#: viewable`), so that was a small-sample coincidence. The variable is per **run**, not
+#: per target: a run either opens the menu on attempt 1 or never opens it in three
+#: attempts with two input mechanisms. ``top`` stays the default only because it is an
+#: explicit target and the absolute move never worked at any head; ``child`` and
+#: ``absolute`` remain escape hatches, and activation is now logged before every attempt
+#: so a passing and a failing run can be compared directly.
 DEFAULT_CLICK_WINDOW = "top"
 
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
@@ -1207,6 +1209,30 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         )
         return parse_active_window(completed.stdout or "")
 
+    def _active_input_window(self) -> str:
+        """``xdotool getactivewindow``: the window X delivers input to, or ``"?"``.
+
+        Distinct from ``_NET_ACTIVE_WINDOW`` and from ``getwindowfocus``. Measured at
+        `4c20d37`, a run either opens the menu on attempt 1 or never opens it in three
+        attempts with two input mechanisms, which points at a **per-run** condition
+        rather than per-attempt flakiness. Activation is the cheapest candidate, so it
+        is measured rather than assumed.
+        """
+        completed = self._run(
+            ["xdotool", "getactivewindow"],
+            check=False,
+            action="xdotool getactivewindow",
+        )
+        return (completed.stdout or "").strip() or "?"
+
+    def _log_activation(self, window: str, where: str) -> None:
+        """Log what X says is active and focused beside the simulator's own id."""
+        self._record(
+            f"activation ({where}): getactivewindow {self._active_input_window()}, "
+            f"getwindowfocus {self._window_focus()!r}, simulator {window}, "
+            f"_NET_ACTIVE_WINDOW {self._active_window()}"
+        )
+
     def _input_child(self, window: str) -> str:
         """The viewable child that covers the canvas, or ``window`` if none.
 
@@ -1323,6 +1349,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         """
         if self._window_manager():
             target = self._activation_target(window)
+            self._log_activation(window, "before windowactivate")
             activated = self._run(
                 ["xdotool", "windowactivate", "--sync", target],
                 check=False,
@@ -1331,9 +1358,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             if activated.returncode == 0:
                 self._record(
                     f"activation target: window {target} "
-                    f"({'content child' if target != str(window) else 'top level'}); "
-                    f"active window now {self._active_window()}"
+                    f"({'content child' if target != str(window) else 'top level'})"
                 )
+                self._log_activation(window, "after windowactivate")
                 return
             self._record(
                 "note: xdotool windowactivate failed with a window manager "
@@ -1341,6 +1368,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 "windowfocus"
             )
         super()._focus_window(window)
+        self._log_activation(window, "after windowfocus")
 
     # -- the capability ----------------------------------------------------
     def set_connection_mode(self, mode: str, *, timeout_s: float = 0.0) -> str:
@@ -1462,6 +1490,12 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 return MENU_OPEN_VARIANTS[(attempt - 2) % len(MENU_OPEN_VARIANTS)], attempt - 1
             variant = MENU_OPEN_VARIANTS[(attempt - 1) % len(MENU_OPEN_VARIANTS)]
             self._focus_window(window)
+            # Activation is the per-run candidate: a run either opens the menu on
+            # attempt 1 or never opens it in three attempts with two mechanisms
+            # (measured at `4c20d37`), which is a condition of the whole run rather
+            # than of one attempt. Logged before the key so a passing and a failing
+            # run can be compared line for line.
+            self._log_activation(window, f"before attempt {attempt} ({variant})")
             try:
                 if variant == "tap":
                     self._run(

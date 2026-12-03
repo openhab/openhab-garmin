@@ -1171,6 +1171,50 @@ def test_a_popup_over_the_bar_has_no_labels(tmp_path: Path, monkeypatch) -> None
     assert settings_point([], height) is None
 
 
+def test_activation_is_logged_before_every_attempt(tmp_path: Path, monkeypatch) -> None:
+    """Measured at `4c20d37`: a run either opens the menu or never does.
+
+    That is a per-run condition, so activation is measured before each attempt and after
+    each activation/focus, with `getactivewindow`, `getwindowfocus`, the simulator id and
+    `_NET_ACTIVE_WINDOW` on one line - so a passing and a failing run can be diffed
+    without guessing which signal was meant.
+    """
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._geometry = lambda window: {"x": 0, "y": 0, "width": 446, "height": 607}
+    driver._detected_screen_rect = ScreenRect(x=77, y=146, width=260, height=260)
+    driver._children_ids = lambda: [1]
+    driver._window = "1"
+    driver._permanent_windows = []
+    driver._log_path = tmp_path / "driver.log"
+    driver._log = [].append
+
+    def run(command, **kwargs):  # noqa: ANN001
+        if command[:2] == ["xdotool", "getactivewindow"]:
+            return _Completed(0, "2097164\n")
+        if command[:2] == ["xdotool", "getwindowfocus"]:
+            return _Completed(0, "2097164\n")
+        if command[0] == "xprop":
+            return _Completed(0, "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x200003\n")
+        return _Completed(0, "")
+
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_window_manager", lambda: "openbox")
+    monkeypatch.setattr(driver, "_activation_target", lambda window: window)
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+
+    driver._focus_window("2097164")
+    driver._log_activation("2097164", "before attempt 1 (tap)")
+
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "activation (before windowactivate): getactivewindow 2097164" in log
+    assert "activation (after windowactivate): getactivewindow 2097164" in log
+    assert "activation (before attempt 1 (tap)): getactivewindow 2097164" in log
+    assert "simulator 2097164" in log
+    assert "_NET_ACTIVE_WINDOW 0x200003" in log
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)

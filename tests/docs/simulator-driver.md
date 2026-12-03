@@ -1469,7 +1469,7 @@ not the guest's PNG: that file lives on the VM and cannot be fetched from the wo
 When it can be copied into the tree, replace `tests/menu_bar_strip.py` with it - a reader
 test built from the artefact that actually failed is the cheapest kind.
 
-### The click target is the top-level window
+### The click target: explicit, but not the cause
 
 `E2E_NATIVE_CLICK_WINDOW` chooses which window a click is delivered to, and the default is
 `top`:
@@ -1480,17 +1480,32 @@ test built from the artefact that actually failed is the cheapest kind.
 | `child` | the same through the measured content child |
 | `absolute` | the unnamed move: pointer moved, X delivers to whatever is under it |
 
-Measured at `42d1076`:
+**This is not established as the fix, and these docs should not imply it is.** At
+`42d1076`, `top` passed twice (238.0 s, 248.6 s) while `child` failed three times, so
+`top` was made the default. At `4c20d37` that default failed `connection-ble-wifi` twice
+with the _same_ signature as `child`:
 
-| Configuration | Result |
-| --- | --- |
-| `top` | `launch-and-poll` reaches its golden step (19 requests); `connection-ble-wifi` **passed twice**, 238.0 s and 248.6 s; the log shows `menu opened by tap on attempt 1: viewable window(s) [6302967]` |
-| `child` (previous default) | three consecutive runs failed step 4 with `0 newly viewable` |
+```text
+menu bar strip: unchanged since the clean capture (784 samples) -> no menu over the bar
+attempt 1 (tap):  0 viewable at action baseline, 0 viewable now, 0 newly viewable
+menu bar (top 26 rows): 8 label run(s) ... -> Settings at (72, 13)   <- the reader works
+```
 
-So the simulator reads the press from its **top-level** window. The pointer evidence —
-`getmouselocation` reporting the content child under the cursor — pointed the other way,
-and was wrong: what the pointer is over is not what the toolkit reads. The absolute move
-never left step 0 at any head.
+Two runs against three is not a variable. What the evidence supports is a **per-run**
+condition: a run either opens the menu on attempt 1, or never opens it in three attempts
+with two input mechanisms (accelerator and label click). Random per-attempt flakiness
+would sometimes succeed on attempt 2 or 3; this never does. Activation is the cheapest
+candidate, so it is now measured with four signals on one line - `getactivewindow`,
+`getwindowfocus`, the simulator id and `_NET_ACTIVE_WINDOW` - before every attempt and
+after every activation:
+
+```text
+activation (before attempt 1 (tap)): getactivewindow 2097164, getwindowfocus '2097164', simulator 2097164, _NET_ACTIVE_WINDOW 0x200003
+```
+
+If those lines are identical in a passing and a failing run, activation is not the
+variable either, and the next step is a diff of the two logs rather than another
+hypothesis.
 
 ### Which window receives input: two switches instead of a theory
 
