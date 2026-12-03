@@ -218,4 +218,5 @@ def test_a_driver_without_diagnostics_still_fails_cleanly(tmp_path: Path) -> Non
     )[1]
     with pytest.raises(engine.AssertionFailure) as error:
         _runner(tmp_path)._do_press(step, _context(tmp_path, driver))
-    assert "no input derived" in str(error.value)
+    assert "reported no input" in str(error.value)
+    assert "1 press" in str(error.value), "a stub without attempts names the count"

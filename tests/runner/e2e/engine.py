@@ -543,9 +543,13 @@ class ScenarioRunner:
         )
         state = self._describe_app_state(context)
         if expect == "input" and not result.strong:
+            attempts = len(getattr(result, "attempts", ()) or ()) or int(count)
+            noun = "press" if attempts == 1 else "presses"
+            mechanism = getattr(result, "mechanism", "unknown")
             raise AssertionFailure(
-                f"press {button.value} x{count}: the app reported no input derived "
-                f"from the press: {result.describe()}\n"
+                f"press {button.value} x{count}: the app reported no input from "
+                f"{attempts} {noun} (mechanism={mechanism}): "
+                f"{result.describe()}\n"
                 "  A changed screen is not delivery: the app's own painting changes "
                 "it too, which is how an ENTER sent while the homepage was still "
                 "being built looked like a successful press. Only an "
@@ -989,6 +993,7 @@ class ScenarioRunner:
                 )
                 + "\n"
                 + context.trace.failure_report(match)
+                + self._describe_app_state(context)
                 + self._activation_hint(context)
             )
         return PASSED, f"{found.describe()} at {found.received_at:.3f}", []
@@ -1053,6 +1058,7 @@ class ScenarioRunner:
                 )
                 + "\n"
                 + context.trace.failure_report(match)
+                + self._describe_app_state(context)
                 + self._activation_hint(context)
             )
         return PASSED, found.describe(), []

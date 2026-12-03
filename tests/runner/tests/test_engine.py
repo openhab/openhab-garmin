@@ -577,6 +577,9 @@ def _runner_with_view(tmp_path: Path, *lines: str):
     context = _Ctx()
     context.trace = trace
     context.driver = _NullWithEvents()
+    context.skip_events = False
+    context.dry_run = False
+    context.remaining = lambda: 1.0
     return runner, context
 
 
@@ -1152,3 +1155,69 @@ def test_stable_screenshot_fails_when_the_screen_never_settles(tmp_path, monkeyp
     with pytest.raises(engine.AssertionFailure) as error:
         runner._do_screenshot(step, context)
     assert "never settled" in str(error.value)
+
+def test_a_wait_for_view_failure_shows_the_app_state(tmp_path: Path) -> None:
+    """Kept from `b9a11cb`: it named the cause of two failures in one run.
+
+    Without the block, "the app did not show category=error" cannot be told apart from
+    "the app crashed" and a wrong event kind stays invisible.
+    """
+    from e2e.scenarios import Step
+
+    runner, context = _runner_with_view(tmp_path, LOADING)
+    context.driver.events = lambda: (LOADING,)
+    step = Step(index=1, action="wait_for_view", params={"category": "error", "timeout_ms": 50})
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_wait_for_view(step, context)
+
+    message = str(error.value)
+    assert "app state: last view=sitemap/LoadingView" in message
+    assert "app state: events: VIEW x1" in message
+
+
+def test_a_press_with_no_app_input_names_how_many_presses_were_ignored() -> None:
+    """Kept from `b9a11cb`: one line could not tell "one Return lost" from "two ignored".
+
+    `press ... expect: input` re-issues once, so the failure has to say how many
+    presses were issued and keep the per-attempt lines.
+    """
+    from e2e.sim.wine import PressResult
+
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            assert retries == 1, "a press that must be handled is re-issued once"
+            return PressResult(
+                button=button.value,
+                mechanism="keyboard",
+                detail="keysym Return",
+                attempts=(
+                    "attempt 1: keyboard (keysym Return); effect=none; no app event",
+                    "attempt 2: keyboard (keysym Return); effect=none; no app event",
+                ),
+            )
+
+        def events(self):
+            return ()
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = _Driver()
+    context.dry_run = False
+    context.trace = None
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(_focus_step(button="ENTER", expect="input"), context)
+
+    message = str(error.value)
+    assert "no input from 2 presses" in message
+    assert "attempt 2" in message
+    assert "keyboard" in message
