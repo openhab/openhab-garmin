@@ -4,6 +4,11 @@ import Toybox.Application.Properties;
 
 /*
 * Singleton class providing static access to application settings.
+*
+* Properties.getValue() returns null when the property store itself is absent,
+* for example after it was cleared or dropped by a migration. Every read below
+* treats null exactly like an unset value, so such a build reaches the existing
+* configuration error view instead of the runtime's "Unexpected Type Error".
 */
 class AppSettings {
 
@@ -43,6 +48,14 @@ class AppSettings {
     private const WEBHOOK_PREFIX = "webhook_";
     private const INTERVAL_PREFIX = "pollingInterval_";
     private const POST_COMMAND_HOLD_TIME_PREFIX = "postCommandHoldTime_";
+
+    // Defaults declared in resources/settings/settings.xml. They are used when
+    // Properties.getValue() returns null, so an absent property behaves like
+    // an unset one.
+    private const DEFAULT_SUPPORTS_REST_API as Boolean = true;
+    private const DEFAULT_SUPPRESS_EMPTY_RESPONSES as Boolean = false;
+    private const DEFAULT_POLLING_INTERVAL as Number = 3000;
+    private const DEFAULT_POST_COMMAND_HOLD_TIME_MILLIS as Number = 0;
 
     // The constructor stores all settings in the following
     // variables. They need to be public, because otherwise
@@ -94,18 +107,30 @@ class AppSettings {
         );
         
         // Check if native REST APIs are activated in the settings ...
-        vSupportsRESTAPI = Properties.getValue( RESTAPI_PREFIX + _index ) as Boolean;
+        vSupportsRESTAPI = booleanOrDefault(
+            Properties.getValue( RESTAPI_PREFIX + _index ) as Boolean?,
+            DEFAULT_SUPPORTS_REST_API
+        );
         if( ! vSupportsRESTAPI ) {
             // ... and if not, check if a Webhook has been configured.
-            webhook = Properties.getValue( WEBHOOK_PREFIX + _index ) as String;
+            webhook = stringOrDefault(
+                Properties.getValue( WEBHOOK_PREFIX + _index ) as String?,
+                ""
+            );
             vSupportsWebHook = ! webhook.equals( "" );
         }
 
         // Should we suppress empty responses?
-        vSuppressEmtpyResponses = Properties.getValue( SUPPRESS_EMRES_PREFIX + _index ) as Boolean;
+        vSuppressEmtpyResponses = booleanOrDefault(
+            Properties.getValue( SUPPRESS_EMRES_PREFIX + _index ) as Boolean?,
+            DEFAULT_SUPPRESS_EMPTY_RESPONSES
+        );
 
         // User and password for basic authentication
-        user = Properties.getValue( USER_PREFIX + _index ) as String;
+        user = stringOrDefault(
+            Properties.getValue( USER_PREFIX + _index ) as String?,
+            ""
+        );
         if( ! user.equals( "" ) ) {
             vNeedsBasicAuth = true;
             password = getString(
@@ -115,20 +140,58 @@ class AppSettings {
         }
         
         // The polling interval defines how often sitemap data is polled
-        pollingInterval = Properties.getValue( INTERVAL_PREFIX + _index ) as Number;
+        pollingInterval = numberOrDefault(
+            Properties.getValue( INTERVAL_PREFIX + _index ) as Number?,
+            DEFAULT_POLLING_INTERVAL
+        );
 
         // The hold time defines the amount of time (in ms) for which a state remains locked
         // after a command has been sent. 0 disables the hold.
-        postCommandHoldTimeMillis = Properties.getValue( POST_COMMAND_HOLD_TIME_PREFIX + _index ) as Number;
+        postCommandHoldTimeMillis = numberOrDefault(
+            Properties.getValue( POST_COMMAND_HOLD_TIME_PREFIX + _index ) as Number?,
+            DEFAULT_POST_COMMAND_HOLD_TIME_MILLIS
+        );
     }
 
     // Helper function that reads a string setting and throws an error if it
-    // is not set
+    // is not set. A null value (absent property store) counts as not set.
     private function getString( name as String, errorMessage as String ) as String {
-        var value = Properties.getValue( name ) as String;
-        if( value.equals( "" ) ) {
+        return requireNonEmptyString(
+            Properties.getValue( name ) as String?,
+            errorMessage
+        );
+    }
+
+    /*
+     * Returns the given value, or throws a ConfigException if it is null
+     * (property store absent) or empty. Public so the unit tier can pin the
+     * null case without a property store or a simulator.
+     */
+    public static function requireNonEmptyString(
+        value as String?,
+        errorMessage as String
+    ) as String {
+        if( value == null ) {
             throw new ConfigException( errorMessage );
         }
-        return value;
+        var text = value as String;
+        if( text.equals( "" ) ) {
+            throw new ConfigException( errorMessage );
+        }
+        return text;
+    }
+
+    // Null-tolerant reads for the optional settings. A null value means the
+    // property store is absent and the declared default applies.
+    public static function stringOrDefault( value as String?, fallback as String ) as String {
+        return value != null ? value as String : fallback;
+    }
+
+    public static function booleanOrDefault( value as Boolean?, fallback as Boolean ) as Boolean {
+        return value != null ? value as Boolean : fallback;
+    }
+
+    public static function numberOrDefault( value as Number?, fallback as Number ) as Number {
+        return value != null ? value as Number : fallback;
     }
 }
