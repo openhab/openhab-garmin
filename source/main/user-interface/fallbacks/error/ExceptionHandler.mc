@@ -229,10 +229,19 @@ public class ExceptionHandler {
     public static function showOrDefer( ex as Exception ) as Void {
         traceShownError( ex );
 
-        if( ViewStack.getCurrentView()[0] == null || ! AppLifecycle.isActive() ) {
-            // Logger.debug( "ExceptionHandler: deferring exception" );
+        // The loading view is only a placeholder and shows no sitemap content,
+        // so replacing it with the error view loses nothing. The app must show
+        // the error now even when the lifecycle reports it as hidden: a
+        // simulator can report that while the device screen is visible, and
+        // deferring then leaves the app on the loading view indefinitely
+        // because the matching onActive() never arrives (see #442).
+        var isHidden = ViewStack.getCurrentView()[0] == null
+            || ! AppLifecycle.isActive();
+        if( isHidden && ! LoadingView.isShowing() ) {
+            traceDeferral( true );
             _deferredException = [ex, true];
         } else {
+            traceDeferral( false );
             ErrorView.showOrUpdate( ex );
         }
     }
@@ -343,6 +352,23 @@ public class ExceptionHandler {
     }
     (:release)
     private static function traceShownError( ex as Exception ) as Void {}
+
+    /*
+     * Debug-only trace for the presentation decision. It names whether the
+     * error was deferred and why, which is what separates "no error view
+     * event" from "the error never reached the handler" in a run (see #442).
+     * The release implementation is empty.
+     */
+    (:debug)
+    private static function traceDeferral( deferred as Boolean ) as Void {
+        Logger.debug(
+            "ExceptionHandler.showOrDefer: deferred=" + deferred
+            + " active=" + AppLifecycle.isActive()
+            + " view=" + ViewStack.currentViewName()
+        );
+    }
+    (:release)
+    private static function traceDeferral( deferred as Boolean ) as Void {}
 
     // Stable, language-independent id for the toast event. Empty in release
     // builds, where it is not used.

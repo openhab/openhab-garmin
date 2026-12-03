@@ -63,11 +63,31 @@ class BaseSitemapProcessorTask {
     protected function initialize() {
     }
     public function handleException( ex as Exception ) as Void {
+        // The task queue catches every exception thrown while a sitemap task
+        // runs — including an unsupported element from MenuItemFactory or the
+        // widget factory — and reports it here. Trace it first: when a run
+        // shows no error view, this line separates a task that failed from an
+        // exception that never reached this catch site.
+        traceTaskException( ex );
+
         // Note: SitemapRequest.handleException differentiates between
         // normal mode and sync mode, and in the case of the latter
         // passes the exception on to the sync delegate
         SitemapRequest.get().handleException( ex );
     }
+
+    // Debug-only trace for a failed sitemap task. The release implementation
+    // is empty, so no message is built in release builds.
+    (:debug)
+    protected function traceTaskException( ex as Exception ) as Void {
+        var message = ex.getErrorMessage();
+        Logger.debug(
+            "BaseSitemapProcessorTask.handleException: "
+            + ( message != null ? message as String : "unknown error" )
+        );
+    }
+    (:release)
+    protected function traceTaskException( ex as Exception ) as Void {}
 
     // Debug-only E2E traces for the accepted sitemap responses. They are
     // emitted exactly once per response, at the point where the processing
