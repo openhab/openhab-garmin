@@ -524,9 +524,10 @@ def run_contract(
         this case, a run that leaks the cache looks like a navigation or
         protocol failure for every scenario after the first.
 
-        `relaunch_app(clear_data=True)` deletes `APPS/DATA`, `APPS/TEMP` **and**
-        `APPS/SETTINGS`; an absent property store behaves like an unset one
-        (#417), so the app must come up from its compiled settings.
+        `relaunch_app(clear_data=True)` deletes `APPS/DATA` and `APPS/TEMP`; the
+        persisted property table is deleted before the simulator starts, not on a
+        relaunch (deleting it while the simulator runs crashes the app). So the
+        app must come up from its compiled settings and this scenario's values.
         """
         relaunch = getattr(driver, "relaunch_app", None)
         if relaunch is None:
@@ -558,11 +559,10 @@ def run_contract(
                 "the app showed an error view after its storage was cleared "
                 f"(ERRORVIEW id={error_views[-1].get('id')}); a launch that lands "
                 "on an error view is not a working app, so this case cannot pass.\n"
-                "The reset deletes APPS/DATA, APPS/TEMP and APPS/SETTINGS, so the "
-                "app must start from its compiled settings. An absent property "
-                "store behaves like an unset one (#417); if the app throws instead, "
-                "the PRG predates that fix, or its compiled url_0/sitemap_0 are "
-                "empty. See logs/CIQ_LOG.YML and logs/driver.log."
+                "The reset deletes only the sitemap cache (APPS/DATA and "
+                "APPS/TEMP); the property store is not touched by a relaunch, so "
+                "the app must come up from its compiled settings and this "
+                "scenario's values. See logs/CIQ_LOG.YML and logs/driver.log."
             )
         if not working:
             raise AssertionError(

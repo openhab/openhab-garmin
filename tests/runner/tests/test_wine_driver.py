@@ -3166,10 +3166,10 @@ def test_probe_menus_reports_a_silent_menu_bar_without_raising(
     assert "native driver" in report.verdict()
 
 
-def test_the_app_storage_clear_removes_the_cache_and_the_property_store(
+def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The store goes with the cache: an absent one behaves like an unset one.
+    """Only the cache goes here: the store is deleted before the simulator starts.
 
     ``GARMIN/Settings`` is device state and ``CIQ_LOG.YML`` is the crash
     evidence; neither may be removed.
@@ -3191,14 +3191,105 @@ def test_the_app_storage_clear_removes_the_cache_and_the_property_store(
 
     removed = driver.clear_app_data()
 
-    assert len(removed) == 3, removed
+    assert len(removed) == 2, removed
     assert not data.exists() and not temp.exists()
-    assert not settings.exists(), "the persisted property store is deleted"
+    assert (settings / "OPENHAB-GARMIN-FENIX7.SET").is_file(), "property table survives"
+    assert settings.is_dir(), "APPS/SETTINGS survives clear_app_data()"
     assert device_settings.is_dir(), "device settings survive"
     assert (logs / "CIQ_LOG.YML").read_text(encoding="utf-8") == "keep me"
     log = _driver_log(driver)
-    assert "cleared the app's cache and property store" in log
+    assert "cleared the app's sitemap cache" in log
     assert "GARMIN/Settings and LOGS untouched" in log.replace("\n", " ")
+
+
+def test_the_property_store_is_deleted_with_no_simulator_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete is recorded and names itself, before the simulator starts."""
+    driver = _driver(tmp_path)
+    store = (
+        tmp_path
+        / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS"
+    )
+    store.mkdir(parents=True)
+    (store / "OPENHAB-GARMIN-FENIX7.SET").write_text("table", encoding="utf-8")
+    monkeypatch.delenv(ENV_KEEP_APP_DATA, raising=False)
+
+    removed = driver.clear_persisted_store()
+
+    assert removed == [str(store)]
+    assert not store.exists()
+    assert "before the simulator started" in _driver_log(driver)
+
+
+def test_a_store_delete_under_a_running_simulator_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured at `75d548d`: the app dies in Properties.getValue if it is.
+
+    So the guard is structural: the delete can only run before the process
+    exists, which is what keeps a relaunch from deleting it.
+    """
+    driver = _driver(tmp_path)
+    store = (
+        tmp_path
+        / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS"
+    )
+    store.mkdir(parents=True)
+    driver._simulator_process = object()  # type: ignore[assignment]
+    monkeypatch.delenv(ENV_KEEP_APP_DATA, raising=False)
+
+    with pytest.raises(DriverError) as error:
+        driver.clear_persisted_store()
+
+    message = str(error.value)
+    assert "before _start_simulator" in message
+    assert "Unexpected Type Error" in message
+    assert store.is_dir(), "the store must be left alone"
+
+
+def test_the_property_store_is_deleted_before_the_simulator_starts(
+    tmp_path: Path, tools: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordering is the fix: the store must be gone before the process exists.
+
+    With no simulator running the simulator recreates ``<APP>.SET`` from the
+    PRG's compiled properties at push; under a running one the app crashes.
+    """
+    driver = _driver(tmp_path)
+    prg = tmp_path / "app.prg"
+    prg.write_bytes(b"prg")
+    driver.prepare(prg)
+    order: List[tuple] = []
+    running = object()
+
+    monkeypatch.setattr(driver, "_ensure_display", lambda: None)
+    monkeypatch.setattr(driver, "_sweep_existing_simulator", lambda: None)
+    monkeypatch.setattr(driver, "_write_simulator_ini", lambda *args, **kwargs: None)
+    monkeypatch.setattr(driver, "_seed_settings", lambda settings: None)
+    monkeypatch.setattr(driver, "_launch_app", lambda device, **kwargs: None)
+
+    def start_simulator() -> None:
+        order.append(("simulator", driver._simulator_process))
+        driver._simulator_process = running
+
+    monkeypatch.setattr(driver, "_start_simulator", start_simulator)
+    monkeypatch.setattr(
+        driver,
+        "clear_persisted_store",
+        lambda: order.append(("store", driver._simulator_process)) or [],
+    )
+    monkeypatch.setattr(
+        driver,
+        "clear_app_data",
+        lambda: order.append(("cache", driver._simulator_process)) or [],
+    )
+
+    driver.start(_device(), load_settings("default"), "ble", "eng")
+
+    names = [name for name, _ in order]
+    assert names == ["store", "simulator", "cache"], names
+    assert order[0][1] is None, "the store must be deleted with no simulator running"
 
 
 def test_the_storage_clear_can_be_switched_off(
@@ -3226,6 +3317,13 @@ def test_a_relaunch_requires_a_fresh_sitemap_not_the_cache(
     driver._prg = tmp_path / "app.prg"
     monkeypatch.setattr(driver, "_stop_app", lambda: None)
     monkeypatch.setattr(driver, "clear_app_data", lambda: [])
+    monkeypatch.setattr(
+        driver,
+        "clear_persisted_store",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("a relaunch keeps the simulator; the store must survive")
+        ),
+    )
     monkeypatch.setattr(driver, "_launch_app", lambda device, **kwargs: None)
     monkeypatch.setattr(
         driver,

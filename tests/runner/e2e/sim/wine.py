@@ -302,24 +302,33 @@ MODE_CONNECTION_NAMES: Mapping[str, Tuple[str, ...]] = {
 #: `E2E:` stream only carries what the app chooses to print.
 CIQ_LOG_HINT = "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/LOGS/CIQ_LOG.YML"
 
-#: The per-app state a launch must not inherit, relative to the Wine prefix. Two
-#: kinds leak across scenarios:
+#: The app's own persistent storage (sitemap cache), relative to the Wine prefix.
+#: The app caches the last sitemap JSON here (`SitemapStore`:
+#: ``sitemapJson``/``sitemapLabel``), and that cache outlives a scenario: without
+#: clearing it, the next scenario starts on the previous scenario's sitemap,
+#: reports ``E2E:SITEMAP;result=unchanged`` and never requests its own.
 #:
-#: * ``GARMIN/APPS/DATA`` is the app's own storage, where `SitemapStore` keeps the
-#:   last sitemap JSON (``sitemapJson``/``sitemapLabel``). Left there, the next
-#:   scenario starts on the previous scenario's sitemap, reports
-#:   ``E2E:SITEMAP;result=unchanged`` and never requests its own.
-#: * ``GARMIN/APPS/SETTINGS`` holds the app's property table (``<APP>.SET``),
-#:   whose persisted values outrank the compiled defaults. An absent store now
-#:   behaves exactly like an unset one (``AppSettings.initialize`` tolerates the
-#:   null read; #417), so it is deleted like the cache instead of worked around.
-#:
-#: ``GARMIN/Settings`` (device settings) and ``GARMIN/APPS/LOGS`` are
-#: deliberately **not** in this list: the first is simulator state the harness
-#: provisions, and ``CIQ_LOG.YML`` is the crash evidence.
+#: **Only** the cache is cleared here. ``GARMIN/Settings`` holds device settings
+#: and ``LOGS`` holds ``CIQ_LOG.YML``, the crash evidence; neither is removed.
+#: The app's property table (``GARMIN/APPS/SETTINGS``) is deleted separately,
+#: before the simulator process starts; see :data:`PERSISTED_STORE_HINTS`.
 APP_DATA_HINTS: Tuple[str, ...] = (
     "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/DATA",
     "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/TEMP",
+)
+
+#: The app's persisted property table, relative to the Wine prefix. Its values
+#: outrank the compiled defaults (measured at `70ca006`: the second scenario of a
+#: run polled the first one's sitemap), so it is deleted for every scenario.
+#:
+#: It is deleted **before the simulator process starts**, never while one runs:
+#: the native simulator caches its settings state at start-up, so a delete under
+#: a live process leaves `Properties.getValue()` with a dangling table and the app
+#: dies with ``Unexpected Type Error`` at ``AppSettings.mc:159`` (measured at
+#: `75d548d`, via ``needsBasicAuth`` and ``BaseRequest.initialize``). Deleted with
+#: no simulator running, the same head starts normally and the simulator
+#: recreates ``<APP>.SET`` from the PRG's compiled properties at push.
+PERSISTED_STORE_HINTS: Tuple[str, ...] = (
     "drive_c/users/{user}/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS",
 )
 
@@ -1884,6 +1893,7 @@ class WineSimulatorDriver(SimulatorDriver):
 
         self._ensure_display()
         self._sweep_existing_simulator()
+        self.clear_persisted_store()
         self._write_simulator_ini(device, mode, language_value)
         self._start_simulator()
         self._seed_settings(settings)
@@ -4153,27 +4163,32 @@ class WineSimulatorDriver(SimulatorDriver):
                     found.append(path)
         return found
 
+    def _persisted_store_dirs(self) -> List[Path]:
+        """Existing ``GARMIN/APPS/SETTINGS`` directories in this Wine prefix."""
+        found: List[Path] = []
+        for user in (user for user in self._user_candidates() if user):
+            for hint in PERSISTED_STORE_HINTS:
+                path = self.prefix / hint.format(user=user)
+                if path.is_dir() and path not in found:
+                    found.append(path)
+        return found
+
     def clear_app_data(self) -> List[str]:
-        """Delete the app's cached sitemap and persisted property store.
+        """Delete the app's cached sitemap before a launch.
 
-        Two pieces of simulator-side state survive a scenario and change what the
-        next launch does:
+        `SitemapStore` persists the last sitemap JSON under ``APPS/DATA``. That
+        cache survives a scenario, so without this a scenario inherits the
+        previous scenario's sitemap, logs ``E2E:SITEMAP;result=unchanged`` and
+        never requests its own page — which is exactly how a run looked like a
+        navigation or protocol failure. ``GARMIN/Settings`` and ``LOGS`` are left
+        alone; ``CIQ_LOG.YML`` is the crash evidence.
 
-        * `SitemapStore` persists the last sitemap JSON under ``APPS/DATA``, so a
-          scenario would inherit the previous scenario's sitemap, log
-          ``E2E:SITEMAP;result=unchanged`` and never request its own page — which
-          is exactly how a run looked like a navigation or protocol failure.
-        * the property table under ``APPS/SETTINGS`` keeps a persisted value that
-          outranks the compiled default (measured at `70ca006`: the second
-          scenario of a run polled the first one's sitemap).
-
-        Deleting the store is safe: an absent property store behaves like an unset
-        one, so the compiled defaults apply (#417). ``GARMIN/Settings`` is device
-        state the harness provisions, and ``LOGS`` holds ``CIQ_LOG.YML``, the crash
-        evidence; neither is removed.
+        The persisted property table is **not** deleted here: the simulator caches
+        its settings state at start-up, so it must be gone before the process
+        starts (see :meth:`clear_persisted_store`).
 
         Returns the paths that were removed. ``E2E_WINE_KEEP_APP_DATA=1`` skips
-        the clear, for debugging the cache or the store itself.
+        the clear, for debugging the cache itself.
         """
         if os.environ.get(ENV_KEEP_APP_DATA, "").strip().lower() in (
             "1",
@@ -4183,7 +4198,7 @@ class WineSimulatorDriver(SimulatorDriver):
         ):
             self._record(
                 f"{ENV_KEEP_APP_DATA} is set: keeping the app's cached sitemap "
-                "and property store across launches"
+                "across launches"
             )
             return []
         removed: List[str] = []
@@ -4196,7 +4211,7 @@ class WineSimulatorDriver(SimulatorDriver):
             removed.append(str(path))
         if removed:
             self._record(
-                f"cleared the app's cache and property store before launch "
+                f"cleared the app's sitemap cache before launch "
                 f"({len(removed)} path(s); GARMIN/Settings and LOGS untouched): "
                 + ", ".join(removed)
             )
@@ -4206,13 +4221,75 @@ class WineSimulatorDriver(SimulatorDriver):
             )
         return removed
 
+    def clear_persisted_store(self) -> List[str]:
+        """Delete the app's persisted property table before the simulator starts.
+
+        The store outranks the compiled defaults (measured at `70ca006`: the
+        second scenario of a run polled the first one's sitemap), so every
+        scenario needs it gone. It cannot be deleted while the simulator runs:
+        the native simulator caches its settings state at start-up, a delete
+        under a live process leaves ``Properties.getValue()`` with a dangling
+        table, and the app dies with ``Unexpected Type Error`` at
+        ``AppSettings.mc:159`` (measured at `75d548d`, via ``needsBasicAuth`` and
+        ``BaseRequest.initialize``). Deleted with no simulator running, the same
+        head starts normally and the simulator recreates ``<APP>.SET`` from the
+        PRG's compiled properties at push.
+
+        ``start()`` therefore calls this before ``_start_simulator()``, and
+        ``relaunch_app()`` does not call it at all: a relaunch keeps the
+        simulator process. Returns the paths that were removed;
+        ``E2E_WINE_KEEP_APP_DATA=1`` keeps the store like it keeps the cache.
+        """
+        if os.environ.get(ENV_KEEP_APP_DATA, "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            self._record(
+                f"{ENV_KEEP_APP_DATA} is set: keeping the persisted property store "
+                "across launches"
+            )
+            return []
+        if self._simulator_process is not None:
+            raise DriverError(
+                "clear_persisted_store() ran while a simulator process was still "
+                "alive. The simulator caches its settings state at start-up, so "
+                "deleting the store underneath it makes Properties.getValue() "
+                "fail with `Unexpected Type Error` (AppSettings.mc:159). Delete it "
+                "in start(), before _start_simulator()."
+            )
+        removed: List[str] = []
+        for path in self._persisted_store_dirs():
+            try:
+                shutil.rmtree(path)
+            except OSError as error:
+                self._record(f"warning: could not clear {path}: {error}")
+                continue
+            removed.append(str(path))
+        if removed:
+            self._record(
+                f"cleared the persisted property store before the simulator "
+                f"started ({len(removed)} path(s)): " + ", ".join(removed)
+            )
+        else:
+            self._record(
+                "no persisted property store to clear before the simulator starts"
+            )
+        return removed
+
     def relaunch_app(
         self, *, clear_data: bool = True, timeout_s: float = DEFAULT_READY_TIMEOUT
     ) -> bool:
-        """Stop the app, optionally clear its storage, and launch it again.
+        """Stop the app, optionally clear its sitemap cache, and launch it again.
 
         Used by the contract's isolation case: a second launch must request its
         sitemap instead of reporting ``result=unchanged`` from the cache.
+
+        The persisted property table is not touched here: a relaunch keeps the
+        simulator process, and deleting the store under it crashes the app (see
+        :meth:`clear_persisted_store`). The scenario's properties have not
+        changed, so its persisted values are still the right ones.
         """
         device = self._device
         if device is None or self._prg is None:

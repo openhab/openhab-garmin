@@ -109,21 +109,29 @@ DEFAULT_ARTIFACT_DIR = Path(tempfile.gettempdir()) / "openhab-garmin-e2e" / "nat
 #: Where the native simulator keeps per-run data. Measured on the VM: it writes
 #: ``/tmp/com.garmin.connectiq/GARMIN/APPS/...`` — the same layout as Wine's
 #: prefix tree, rooted at ``$TMPDIR`` instead of the prefix. The app's sitemap
-#: cache lives under ``APPS/DATA`` and its persisted property table under
-#: ``APPS/SETTINGS``; both are deleted before every launch (an absent store
-#: behaves like an unset one, #417). ``GARMIN/Settings`` is device state the
-#: harness provisions, so it is never cleared.
+#: cache lives under ``APPS/DATA``, and its persisted property table under
+#: ``APPS/SETTINGS``. The store is deleted **before the simulator process
+#: starts**: the simulator reads and caches its settings state at start-up, so
+#: deleting it under a running process leaves ``Properties.getValue()`` with a
+#: dangling table and the app dies with ``Unexpected Type Error``
+#: (``AppSettings.mc:159``, measured at `75d548d`). With no simulator running the
+#: simulator recreates ``<APP>.SET`` from the PRG's compiled properties at push.
+#: ``GARMIN/Settings`` is device state the harness provisions, so it is never
+#: cleared.
 NATIVE_PERSISTENCE_DIR = "com.garmin.connectiq"
 
 #: Directories the native simulator uses, relative to its persistence root (and
-#: to ``$HOME/.Garmin/ConnectIQ`` for a build that keeps its data there). All
-#: three are cleared before every launch; ``GARMIN/Settings`` and ``LOGS`` are
-#: never touched.
+#: to ``$HOME/.Garmin/ConnectIQ`` for a build that keeps its data there). The
+#: cache and TEMP are cleared before each app launch; ``GARMIN/Settings`` and
+#: ``LOGS`` are never touched.
 NATIVE_APP_DATA_HINTS = (
     "GARMIN/APPS/DATA",
     "GARMIN/APPS/TEMP",
-    "GARMIN/APPS/SETTINGS",
 )
+
+#: The persisted property table, cleared before the simulator process starts
+#: (see :data:`NATIVE_PERSISTENCE_DIR`); it must never be cleared while one runs.
+NATIVE_PERSISTED_STORE_HINTS = ("GARMIN/APPS/SETTINGS",)
 NATIVE_CIQ_LOG_HINTS = ("GARMIN/APPS/LOGS/CIQ_LOG.YML",)
 NATIVE_INI_HINT = "simulator.ini"
 
@@ -607,17 +615,25 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return [self.connectiq_root / NATIVE_INI_HINT]
 
     def _app_data_dirs(self) -> List[Path]:
-        """The per-app state directories a launch must not inherit.
+        """The sitemap cache directories, under the measured root and the home one.
 
-        The sitemap cache (``APPS/DATA``), the transient simulator state
-        (``APPS/TEMP``) and the persisted property table (``APPS/SETTINGS``) are
-        returned, under both the measured root and the home one. Deleting the
-        store is safe because an absent one behaves like an unset one (#417).
-        ``GARMIN/Settings`` and the log are not in the list.
+        Only ``GARMIN/APPS/DATA`` and ``GARMIN/APPS/TEMP`` are returned.
+        ``GARMIN/Settings`` and the log are not in the list, and the persisted
+        property table is deleted separately, before the simulator starts.
         """
         found: List[Path] = []
         for root in (self.persistence_root, self.connectiq_root):
             for hint in NATIVE_APP_DATA_HINTS:
+                path = root / hint
+                if path.is_dir() and path not in found:
+                    found.append(path)
+        return found
+
+    def _persisted_store_dirs(self) -> List[Path]:
+        """Existing ``GARMIN/APPS/SETTINGS`` directories under the native roots."""
+        found: List[Path] = []
+        for root in (self.persistence_root, self.connectiq_root):
+            for hint in NATIVE_PERSISTED_STORE_HINTS:
                 path = root / hint
                 if path.is_dir() and path not in found:
                     found.append(path)

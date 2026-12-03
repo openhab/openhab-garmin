@@ -145,9 +145,8 @@ def test_app_data_is_cleared_under_the_measured_tmp_root(
     """The native simulator writes /tmp/com.garmin.connectiq, not $HOME.
 
     Clearing the wrong tree left the sitemap cache in place, so a relaunched app
-    answered `unchanged` and the isolation case failed. The persisted property
-    store is cleared the same way, because an absent one behaves like an unset
-    one; device settings and the log stay.
+    answered `unchanged` and the isolation case failed. The property store is a
+    separate delete, rooted the same way, and happens before the simulator starts.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
@@ -164,9 +163,11 @@ def test_app_data_is_cleared_under_the_measured_tmp_root(
 
     driver = create_driver("native", layout=_layout(tmp_path))
     assert data in driver._app_data_dirs()
-    assert store in driver._app_data_dirs()
+    assert store not in driver._app_data_dirs(), "the store is not a launch-time cache"
+    assert store in driver._persisted_store_dirs()
     assert driver._ciq_log_source() == log
     assert device_settings not in driver._app_data_dirs()
+    assert device_settings not in driver._persisted_store_dirs()
     assert all("LOGS" not in str(path) for path in driver._app_data_dirs())
 
 
