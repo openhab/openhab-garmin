@@ -1084,17 +1084,18 @@ def test_an_unknown_click_target_is_refused(tmp_path: Path, monkeypatch) -> None
     with pytest.raises(DriverError) as error:
         driver._click_at("2097164", 1, 1, action="press DOWN")
 
-    assert "is not one of top, child, absolute or empty" in str(error.value)
+    assert "is not one of top, child or absolute" in str(error.value)
 
 
-def test_the_default_click_target_is_the_content_child(
+def test_the_default_click_target_is_the_top_level(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Measured on the VM: an explicit target reaches `launch-and-poll` step 6.
+    """Measured at `42d1076`: `top` is the target that works.
 
-    The absolute default never left step 0 at `a19c179`, `1704a8f`, `804d03b` or
-    `4635654`, while `top`/`child` did, so `child` is the default and `absolute` stays
-    only as an escape hatch.
+    With `top`, `launch-and-poll` reaches its golden step and `connection-ble-wifi`
+    passed twice (238.0 s, 248.6 s); with `child` as the default, three consecutive runs
+    failed at step 4 with `0 newly viewable`. The pointer evidence pointed at the content
+    child; the runs pointed at the top level, and the runs win.
     """
     from e2e.sim.wine import ScreenRect
 
@@ -1134,11 +1135,11 @@ def test_the_default_click_target_is_the_content_child(
     driver._click_at("2097164", 401, 579, action="press DOWN")
 
     click = [command for command in sent if "--window" in command]
-    assert click and "--window 4194566" in click[0], (
-        "with no switch set, the click is delivered through the content child"
+    assert click and "--window 2097164" in click[0], (
+        "with no switch set, the click is delivered through the top level"
     )
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "content child" in log
+    assert "top level" in log
 
 
 def test_the_guest_menu_bar_yields_its_labels(tmp_path: Path, monkeypatch) -> None:

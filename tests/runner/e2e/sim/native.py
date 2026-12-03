@@ -186,6 +186,17 @@ ENV_NATIVE_ACTIVATE_CHILD = "E2E_NATIVE_ACTIVATE_CHILD"
 #: reverted and this stays a measurement switch rather than the default.
 ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
 
+#: The window a click is delivered to when the switch is unset: ``top``.
+#:
+#: Measured at `42d1076`: with ``top``, `launch-and-poll` reaches its golden step and
+#: `connection-ble-wifi` passed twice (238.0 s, 248.6 s), with
+#: `menu opened by tap on attempt 1: viewable window(s) [6302967]`. With ``child`` as the
+#: default, three consecutive runs failed at step 4 with `0 newly viewable`. The earlier
+#: reading of the pointer evidence (`4194566`, the content child) led to ``child``; the
+#: runs say the simulator reads the press from its **top-level** window, and the runs win.
+#: ``child`` and ``absolute`` remain as escape hatches.
+DEFAULT_CLICK_WINDOW = "top"
+
 #: The strip comparison that says "a menu opened over the bar": sample every Nth
 #: pixel of the strip and require this fraction of the samples to have changed
 #: between the capture before the key and the one after. Absolute tests are wrong in
@@ -1246,11 +1257,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         unified the launch and scenario paths was tried and reverted: its launch never
         worked at any head, so it cannot replace a launching driver in the same step.
         """
-        choice = os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
-        if choice not in ("", "absolute", "top", "child"):
+        choice = (
+            os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
+            or DEFAULT_CLICK_WINDOW
+        )
+        if choice not in ("top", "child", "absolute"):
             raise DriverError(
-                f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child, "
-                "absolute or empty"
+                f"{ENV_NATIVE_CLICK_WINDOW}={choice!r} is not one of top, child or "
+                "absolute"
             )
         if choice == "absolute":
             return super()._click_at(window, x, y, action=action)

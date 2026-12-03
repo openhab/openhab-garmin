@@ -1469,34 +1469,28 @@ not the guest's PNG: that file lives on the VM and cannot be fetched from the wo
 When it can be copied into the tree, replace `tests/menu_bar_strip.py` with it - a reader
 test built from the artefact that actually failed is the cheapest kind.
 
-### Which window receives the click: the content child
+### The click target is the top-level window
 
-`E2E_NATIVE_CLICK_WINDOW` chooses the window a click is delivered to, and the default is
-`child`:
+`E2E_NATIVE_CLICK_WINDOW` chooses which window a click is delivered to, and the default is
+`top`:
 
 | Value | Behaviour |
 | --- | --- |
-| `child` (default) | `xdotool mousemove --window <content child> <x> <y> click 1` |
-| `top` | the same through the top-level window |
-| `absolute` | the unnamed move: the pointer is moved and X delivers to whatever is under it |
-| empty | the default, `child` |
+| `top` (default) | `xdotool mousemove --window <top level> <x> <y> click 1` |
+| `child` | the same through the measured content child |
+| `absolute` | the unnamed move: pointer moved, X delivers to whatever is under it |
 
-Measured on the VM: with an explicit target `smoke/launch-and-poll` reaches step 6, and
-the absolute move **never** left step 0 - at `a19c179`, `1704a8f`, `804d03b` and
-`4635654`. That is why `child` is the default rather than a switch value.
+Measured at `42d1076`:
 
-A `PressPoint` refactor that unified the launch and scenario press paths was written and
-**reverted**: it is the right shape (one function producing `declared`, `window`, `screen`
-and `target`, so no path invents its own arithmetic), but its launch never worked at any
-head, and a refactor cannot replace a launching driver in the same step that proves it.
-It is recorded in #428 as the thing to build from a base that launches.
+| Configuration | Result |
+| --- | --- |
+| `top` | `launch-and-poll` reaches its golden step (19 requests); `connection-ble-wifi` **passed twice**, 238.0 s and 248.6 s; the log shows `menu opened by tap on attempt 1: viewable window(s) [6302967]` |
+| `child` (previous default) | three consecutive runs failed step 4 with `0 newly viewable` |
 
-Every click logs its target, both frames and the pointer's answer:
-
-```text
-click target: window 4194566 (content child) at window (21,336); screen (401,579);
-getmouselocation reports window 4194566 at (401,579)
-```
+So the simulator reads the press from its **top-level** window. The pointer evidence —
+`getmouselocation` reporting the content child under the cursor — pointed the other way,
+and was wrong: what the pointer is over is not what the toolkit reads. The absolute move
+never left step 0 at any head.
 
 ### Which window receives input: two switches instead of a theory
 
