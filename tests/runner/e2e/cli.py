@@ -400,19 +400,26 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return _fail("no scenarios matched")
 
     dry_run = bool(args.dry_run)
-    driver_name = args.driver or ("null" if dry_run else "wine")
+    # `native` is the supported driver as of the migration recorded in #428: the wine
+    # simulator cannot change connection mode while the app runs, and this image is
+    # 22.04, where `native` is the one that works. `--driver wine` stays selectable for
+    # the 24.04 host where `native` cannot run, and to reproduce the failure below.
+    driver_name = args.driver or ("null" if dry_run else "native")
     if driver_name not in DRIVER_NAMES:
         return _fail(f"unknown driver {driver_name!r}; known: {', '.join(DRIVER_NAMES)}")
-    if driver_name == "wine" and args.driver is None and not dry_run:
+    if driver_name == "wine" and not dry_run:
         version = wine_version()
         if version and version.startswith("wine-6.0"):
             return _fail(
-                f"the default driver is 'wine', but this image ships {version}, "
-                "which cannot push the app: the simulator window appears, monkeydo "
-                "connects, and no console output or CIQ_LOG.YML follows (the "
-                "device area stays black). Pass --driver native, the supported "
-                "driver; pass --driver wine explicitly only to reproduce that "
-                "failure."
+                f"--driver wine does not work in this image: it ships {version}, "
+                "which cannot push the app to the simulator. The window appears, "
+                "monkeydo connects, and then there is no console output and no "
+                "CIQ_LOG.YML (the device area stays black).\n"
+                "Wine needs an Ubuntu 24.04 runner, and native needs 22.04 (24.04 "
+                "dropped webkit2gtk-4.0), so the two cannot share this image: this "
+                "one is 22.04 and native is the supported driver here.\n"
+                "Use the default (native), or run Wine on a 24.04 host where native "
+                "cannot run."
             )
 
     # `run` identifies the profile from the live stack, so `--profile` is only
@@ -1508,7 +1515,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument("--device", help="override the device for every scenario")
-    run.add_argument("--driver", choices=DRIVER_NAMES, help="simulator driver (default: wine; null with --dry-run; native can change connection mode while the app runs)")
+    run.add_argument("--driver", choices=DRIVER_NAMES, help="simulator driver (default: native; null with --dry-run; wine only on a 24.04 runner, where native cannot run)")
     run.add_argument("--dry-run", action="store_true", help="no Docker, no SDK, no simulator: exercise scenario wiring only")
     run.add_argument(
         "--update-goldens",

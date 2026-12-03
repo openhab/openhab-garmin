@@ -80,6 +80,38 @@ reason instead of claiming a transition.
   `--mode wifi`, because over BLE the platform requires HTTPS and the sitemap
   request is refused with `-1001` (see "`-1001` on a healthy 200").
 
+## The supported driver is `native`
+
+Recorded in #428: the migration is decided, and the code follows it.
+
+| | `native` | `wine` |
+| --- | --- | --- |
+| status | **supported, CLI default** | retired as the default; selectable on a 24.04 runner |
+| runner base | Ubuntu **22.04** (needs `webkit2gtk-4.0`, which 24.04 dropped) | Ubuntu **24.04** (where `native` cannot run) |
+| connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
+| on this image | works | `--driver wine` exits 2 by design |
+
+The two cannot share one image, so "which driver" is now a property of the runner as well
+as of the flag. On this 22.04 image an explicit `--driver wine` fails with the message
+quoted under "Driver status on the 22.04 image", which names Wine 6.0.3, the black device
+area and the 24.04 requirement.
+
+### Consequences that must be stated, not assumed
+
+- **Goldens are per driver.** The three committed images were captured under Wine and are
+  `409x600`; the native window is `446x607`. They are being re-captured on native and must
+  not be trusted until they are replaced. A golden is a whole-window capture, so a driver
+  change invalidates all of them even when the app renders identically.
+- **Results recorded before the migration were produced by Wine.** The coverage table
+  summarises scenarios across both drivers without distinguishing them per scenario, so
+  "covered" is backed by a run on whichever driver was in use at that head. Every claim in
+  the table that matters for a transition names its evidence in `config/scope.yaml`.
+- **The menu accelerator is flaky per run**, not per attempt: it opens on attempt 1 or
+  never opens in that run, with identical `getactivewindow`, `getwindowfocus` and
+  `_NET_ACTIVE_WINDOW` signals (1 failing run in 4). The run instructions carry the policy
+  - re-run once, and report the second failure with both driver logs - so a 25% failure
+  rate is not read as a broken test.
+
 ## How the Wine driver works
 
 The simulator is a wxWidgets Windows application with no automation API (the
@@ -198,7 +230,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `restart_in_mode` | implemented (wine and native), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
 | `clear_app_data` / `relaunch_app` | implemented | Removes **only** the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `APPS/SETTINGS`, `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. |
 | `probe_menus` | implemented (wine and native), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. On native the popups are X windows, so a hit is conclusive rather than an in-window guess. |
-| `set_connection_mode` | implemented (native), **unverified on the VM** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence. The engine requires a new `E2E:CONNECTION;mode=...` after it; `wine` raises because it cannot script the in-window menu. |
+| `set_connection_mode` | implemented (native), **green but not reliable** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it, and `wine` raises because it cannot script the in-window menu. `connection-ble-wifi` passed twice at earlier heads and the transition is proven by trace, but the accelerator fails for a whole run at random (1 run in 4, identical activation signals), so the step is documented as a known flake with a re-run-once policy rather than called stable. |
 | mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
 | night mode | partial, start-up only | `nightMode` is an ini key: `E2E_WINE_NIGHT_MODE=1` (or a restart with `--night`) starts in night mode. The night theme changing mid-run is a menu action and stays waived. |
 | language (`eng`/`deu`/...) | implemented, per code | `eng` removes the `Language` key (simulator default); every other code writes the **numeric** index from `tests/config/simulator-languages.json` and the reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
@@ -722,12 +754,12 @@ stays 260x260 uniform black. Two runs, fresh and existing prefix, same result.
   to retire is cost without a payoff. If native later fails the corpus for a
   driver reason, WineHQ's `wine-stable` (pinned by version) is the revisit, with
   that failure as the justification.
-- **An implicit `run` refuses it immediately.** Without `--driver`, `run` checks
-  `wine --version` and exits 2 with the measured description, pointing at
-  `--driver native`; this avoids spending the readiness budget on a known
-  failure. `--driver wine` explicitly is still allowed, because reproducing the
-  failure has to stay possible, and the driver appends the same diagnosis to the
-  `app-ready` error when it detects 6.0.x.
+- **`run` defaults to `native`, so this failure is only reachable on purpose.** An
+  explicit `--driver wine` checks `wine --version` and exits 2 with the measured
+  description - Wine 6.0.3, the black device area, and the 24.04 requirement - instead of
+  spending the readiness budget on a known failure. The driver also appends the same
+  diagnosis to the `app-ready` error when it detects 6.0.x, so a 24.04 runner that
+  upgrades Wine still reports precisely what happened.
 - **`native` is the supported driver and is being verified.** Its window comes
   up when the simulator runs in place (446x700 for fenix7 on this build), and
   the steps below are the gate. The CLI default is still `wine` only because

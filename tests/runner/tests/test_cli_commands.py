@@ -20,6 +20,7 @@ import pytest
 from e2e import cli
 from e2e import fixtures
 from e2e.openhab import OpenHabClient
+from e2e.sdk import SdkLayout
 from e2e.shim import ShimRequest
 
 
@@ -292,22 +293,65 @@ def test_run_profile_mismatch_fails_with_the_served_profile_and_command(
     assert "restart openhab-dev" in captured.err
 
 
-def test_an_implicit_wine_run_is_refused_on_a_wine_6_image(
+def test_run_uses_native_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`native` is the supported driver; wine is only reachable explicitly.
+
+    Measured: `run` without `--driver` must hand `native` to the engine even on an image
+    whose Wine is 6.0.3, because that Wine cannot push the app at all.
+    """
+    prg = tmp_path / "openhab-garmin-fenix7.prg"
+    prg.write_bytes(b"prg")
+    monkeypatch.setattr(cli, "wine_version", lambda: "wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
+    seen: dict = {}
+
+    def fake(scenario, device, **kwargs):  # noqa: ANN001
+        seen.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "run_scenario", fake)
+    # A layout is needed for `--prg` runs; the driver choice is made before any of it
+    # is used, so a minimal stand-in is enough.
+    monkeypatch.setattr(
+        cli,
+        "load_layout",
+        lambda *a, **k: SdkLayout(
+            root=tmp_path,
+            version="9.3.0",
+            version_file=tmp_path / "version.txt",
+            monkeyc=tmp_path / "monkeyc",
+            monkeydo=None,
+            simulator=None,
+        ),
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main(["run", "smoke/launch-and-poll", "--prg", str(prg)])
+
+    assert seen["driver_name"] == "native"
+
+
+def test_an_explicit_wine_run_is_refused_on_a_wine_6_image(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The 22.04 image's Wine cannot push the app; name native immediately.
+    """Wine needs a 24.04 runner and native needs 22.04, so this image cannot run Wine.
 
-    Without this, `run` without --driver spends the full readiness budget on a
-    failure the image already knows about. An explicit --driver wine is still
-    allowed, because reproducing the failure has to stay possible.
+    The message has to read correctly to someone who has never seen 22.04: what fails,
+    why the image cannot fix it, and what to do instead.
     """
     monkeypatch.setattr(cli, "wine_version", lambda: "wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
 
-    code = cli.main(["run", "smoke/launch-and-poll"])
+    code = cli.main(["run", "smoke/launch-and-poll", "--driver", "wine"])
 
     captured = capsys.readouterr()
     assert code == 2
+    assert "--driver wine does not work in this image" in captured.err
+    assert "wine-6.0.3" in captured.err
     assert "cannot push the app" in captured.err
-    assert "--driver native" in captured.err
     assert "device area stays black" in captured.err
+    assert "24.04" in captured.err and "22.04" in captured.err
+    assert "native is the supported driver here" in captured.err
 

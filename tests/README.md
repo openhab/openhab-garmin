@@ -32,8 +32,8 @@ This directory is the foundation tracked by
 | Device matrix covering all 17 build variants from `monkey.jungle` and `manifest.xml` | approved in [#366](https://github.com/openhab/openhab-garmin/issues/366); enforced by `runner/tests/test_variants.py` |
 | Protocol-tier scenarios (shim trace + `E2E:` trace events) | ready; need the debug trace build from [#364](https://github.com/openhab/openhab-garmin/issues/364) |
 | Connect IQ unit-test tier (`source/test`, run by `tests/unit/run`) | pilot: 18 tests over sitemap parsing, error classification and element parameters. Compiled by the existing device matrix (it already passes `--unit-test`); verified on the guest (18/18 PASS on fenix7, about two minutes). See [docs/unit-tests.md](docs/unit-tests.md). |
-| Wine simulator driver | implemented against the contract, with the compiled-properties model and the guest-measured start order; the proof is a driver run on the guest with `--prg` (see [docs/simulator-driver.md](docs/simulator-driver.md)). The app runs end to end there: from the glance, DOWN then SELECT opens it, the sitemap request is answered, the response parses and the homepage paints once the device font pack is present (see [docs/simulator-input.md](docs/simulator-input.md)). **On the 22.04 image this driver cannot push the app**: Wine 6.0.3 maps the window, `monkeydo` connects, and no console output follows (measured; see the driver status section). An implicit `run` refuses it and points at `--driver native`. |
-| Native (GTK) simulator driver | implemented as `--driver native`: the same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. The VM has proven `interface`, `prepare`, `start`, `wait_ready`, `app-entry`, `screenshot`, `events` and `stop` (window 446×700; the app runs). Fixes since that run: in-place binary, native pointer guard, the measured `/tmp` app-data root, a root capture cropped to the window (window-id captures are black), a measured device canvas, and the key-hold launch first. The contract re-run, the menu plan and the scenarios are the gate. See [docs/simulator-driver.md](docs/simulator-driver.md#the-native-driver-gate-on-the-vm). |
+| Wine simulator driver | **retired as the default and supported only on a 24.04 runner.** It needs Ubuntu 24.04, where the native driver cannot run (24.04 dropped `webkit2gtk-4.0`); this image is 22.04, so `--driver wine` here exits 2 by design, naming Wine 6.0.3 and the black device area. Kept selectable because the 24.04 host cannot run `native`, and its history is what the committed results before the migration were produced with. See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image). |
+| Native (GTK) simulator driver | **the supported driver, and the CLI default.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Proven on the VM: contract rows through `stop`, `smoke/launch-and-poll` at its golden step, and `connection-ble-wifi` green twice at earlier heads. A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run** (measured: opens on attempt 1, or never in three attempts with two mechanisms); see the retry policy in the run instructions. |
 | Golden capture (drive-and-look) | `smoke/launch-and-poll` captures and compares a reviewed golden on the guest (`golden homepage: matches`), with the device font pack required at capture time and the expected view checked against the live trace. A golden detects drift on one simulator build; it does not prove the render is correct on a device. See [docs/scenarios.md](docs/scenarios.md) and [docs/visual-truth.md](docs/visual-truth.md). |
 | Wine feasibility spike | ready to run on an approved Linux host with Docker and the SDK (see [spike/README.md](spike/README.md), issue [#370](https://github.com/openhab/openhab-garmin/issues/370)) |
 | #140 scope coverage map | checked in as `config/scope.yaml` and `docs/coverage.md`; enforced by `python -m e2e coverage --check`. The glance entries are **not yet verified** (waived with a reason, not blocked by a defect) and E2E builds exclude the glance by default (`--with-glance` re-enables it). |
@@ -461,12 +461,28 @@ run, so the results are not attributable to the app).
   naming the served version and the command that starts the wanted stack. Omit
   it to run whatever is up.
 - `--device <id>` overrides the scenario's device (see `config/devices.yaml`).
-- `--driver wine|native|null`; `--dry-run` implies `null`. `native` is the
-  supported driver and the only one that can change the connection mode while
-  the app runs. `wine` is still the CLI default until `native` passes the same
-  corpus, but on the 22.04 image Wine 6.0.3 cannot push the app, so an implicit
-  `run` exits 2 with that reason and points at `--driver native` (see
+- `--driver native|wine|null`; the default is **`native`**, and `--dry-run` implies
+  `null`. `native` is the supported driver and the only one that can change the
+  connection mode while the app runs. `wine` needs an Ubuntu **24.04** runner,
+  because `native` needs 22.04 (24.04 dropped `webkit2gtk-4.0`) and the two cannot
+  share an image; on this 22.04 image `--driver wine` exits 2 by design, naming
+  Wine 6.0.3 and the black device area (see
   [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image)).
+
+  **Goldens are per driver.** The three committed ones (`fenix7/homepage.png`,
+  `fenix7/unsupported-widget-error.png`, `edge1060/homepage.png`) were captured under
+  Wine and are `409×600`; they do not describe the native window (`446×607`) and must
+  not be trusted until they are re-captured there. **Results recorded before the
+  migration were produced by Wine**: the coverage table summarises across both drivers
+  and does not distinguish them scenario by scenario, so a claim "covered" is backed by
+  a run on whichever driver was in use at the time.
+
+  **Menu flake, stated so nobody reads it as a broken test.** The native menu
+  accelerator either opens the menu on the first attempt or not at all in that run
+  (measured: 1 failing run in 4, with identical activation signals for `getactivewindow`,
+  `getwindowfocus` and `_NET_ACTIVE_WINDOW`). The policy is: **re-run once**, and if the
+  same scenario fails twice, report it with both `logs/driver.log` files — the second
+  failure is the useful one.
 - `--key BUTTON=KEYSYM` (repeatable) sends that X keysym for a button instead of
   the driver's default path, e.g. `--key ENTER=Return`.
 - `--update-goldens` writes new golden images instead of comparing; review the
