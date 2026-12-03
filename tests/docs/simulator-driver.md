@@ -884,7 +884,7 @@ from a mouse press before that head was drawn from a click that never happened.
 
 Measured at `70ca006`, and it is a property of the build, not of a scenario:
 
-```
+```text
 click target: window 2097164 (top level) at window (356,145); screen (735,387);
   getmouselocation reports window 4194566 at (735,387)
 FAILED step 4 (press): press ENTER x1: the app reported no input derived from the press:
