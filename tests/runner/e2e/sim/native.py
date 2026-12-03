@@ -1271,17 +1271,19 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _click_at(self, window: str, x: int, y: int, *, action: str) -> None:
         """Click a point, on the target the switch chooses.
 
-        ``E2E_NATIVE_CLICK_WINDOW=top|child`` moves and clicks through
-        ``xdotool mousemove --window <id> <wx> <wy> click 1``, so the event's target is
-        a decision rather than whatever the pointer happens to be over. ``absolute``
-        keeps the old unnamed move for reference.
+        ``x`` and ``y`` are **window coordinates of the top level** - that is what
+        ``_press_point`` returns and what its docstring states - so they are used
+        unchanged for ``top``. For ``child`` the only correction is the offset between
+        the two windows (``top.x - child.x``), because ``--window <id>`` interprets its
+        coordinates relative to *that* window.
 
-        The press arithmetic is the implementation measured at `285a945`, and the
-        default is ``child``: measured on the VM, `launch-and-poll` with an explicit
-        target reaches step 6 while the absolute default has never left step 0
-        (`a19c179`, `1704a8f`, `804d03b`, `4635654`). A `PressPoint` refactor that
-        unified the launch and scenario paths was tried and reverted: its launch never
-        worked at any head, so it cannot replace a launching driver in the same step.
+        Measured at `635fb99`: subtracting the window origin here **again** produced
+        `mousemove --window 4194316 -24 -98 click 1` (exit 1) for a declared `(356,145)`
+        with the window at `+379+242`. It failed every scenario that needed the mouse
+        fallback while the keyboard variants still worked, which is the bimodal, 1-in-4
+        behaviour that had been attributed to the menu and to activation.
+
+        The origin belongs to the *screen* conversion in ``_move_verified``, never here.
         """
         choice = (
             os.environ.get(ENV_NATIVE_CLICK_WINDOW, "").strip().lower()
@@ -1295,9 +1297,19 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         if choice == "absolute":
             return super()._click_at(window, x, y, action=action)
         geometry = self._geometry(window)
-        target = str(window) if choice == "top" else self._input_child(window)
-        window_x = x - geometry.get("x", 0)
-        window_y = y - geometry.get("y", 0)
+        if choice == "top":
+            target = str(window)
+            window_x, window_y = int(x), int(y)
+        else:
+            target = self._input_child(window)
+            stats = self._map_state(int(target))
+            child_geometry = parse_window_stats(stats) if stats else None
+            if child_geometry is None:
+                raise DriverError(
+                    f"could not read the geometry of click target {target}:\n{stats}"
+                )
+            window_x = int(x) + geometry.get("x", 0) - child_geometry.get("x", 0)
+            window_y = int(y) + geometry.get("y", 0) - child_geometry.get("y", 0)
         command = [
             "xdotool",
             "mousemove",

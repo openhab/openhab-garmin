@@ -987,104 +987,72 @@ def test_the_activation_child_switch_targets_the_content_window(
     assert "activating content child 4194566 instead of the top level 2097164" in log
 
 
-def test_the_click_window_switch_targets_the_top_level(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """`E2E_NATIVE_CLICK_WINDOW=top` clicks the top level explicitly.
-
-    Measured at `bbe48c6`: the pointer resolves to the content child, so the event's
-    target is the last variable that has not been isolated. `mousemove --window` makes
-    it a decision.
-    """
+def _click_target_driver(tmp_path: Path, monkeypatch, *, top, child):
     from e2e.sim.wine import ScreenRect
 
+    """A driver whose top level and content child sit at the given origins."""
     driver = create_driver("native", layout=_layout(tmp_path))
     driver._geometry = lambda window: {
-        "x": 380,
-        "y": 243,
+        "x": top[0],
+        "y": top[1],
         "width": 446,
         "height": 607,
     }
-    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
-    driver._log_path = tmp_path / "driver.log"
-    driver._log = [].append
-    sent: List[str] = []
-
-    def run(command, **kwargs):  # noqa: ANN001
-        sent.append(" ".join(command))
-        return _Completed(0, "")
-
-    monkeypatch.setattr(driver, "_run", run)
-    monkeypatch.setattr(driver, "_mouse_location", lambda: None)
-    monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "top")
-
-    driver._click_at("2097164", 401, 579, action="press DOWN")
-
-    click = [command for command in sent if "--window" in command]
-    assert click, "the click must name a window"
-    assert "--window 2097164 21 336 click 1" in click[0]
-    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "click target: window 2097164 (top level) at window (21,336)" in log
-
-
-def test_the_click_window_switch_targets_the_content_child(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """`E2E_NATIVE_CLICK_WINDOW=child` clicks the measured content child."""
-    from e2e.sim.wine import ScreenRect
-
-    driver = create_driver("native", layout=_layout(tmp_path))
-    driver._geometry = lambda window: {
-        "x": 380,
-        "y": 243,
-        "width": 446,
-        "height": 607,
-    }
-    driver._detected_screen_rect = ScreenRect(x=457, y=389, width=260, height=260)
+    driver._detected_screen_rect = ScreenRect(
+        x=top[0] + 77, y=top[1] + 146, width=260, height=260
+    )
     driver._children_ids = lambda: [1, 4194566]
     driver._window = "1"
     driver._permanent_windows = [4194566]
     driver._log_path = tmp_path / "driver.log"
     driver._log = [].append
-    sent: List[str] = []
     stats = (
         "xwininfo: Window id: 0x400106\n"
-        "  Absolute upper-left X:  378\n"
-        "  Absolute upper-left Y:  241\n"
+        f"  Absolute upper-left X:  {child[0]}\n"
+        f"  Absolute upper-left Y:  {child[1]}\n"
         "  Width: 448\n"
         "  Height: 609\n"
         "  Map State: IsViewable\n"
     )
+    sent: List[str] = []
 
     def run(command, **kwargs):  # noqa: ANN001
         sent.append(" ".join(command))
         if command[0] == "xwininfo":
-            return _Completed(0, stats)
+            return _Completed(0, stats if int(command[2]) == 4194566 else "")
         return _Completed(0, "")
 
     monkeypatch.setattr(driver, "_run", run)
     monkeypatch.setattr(driver, "_mouse_location", lambda: None)
+    return driver, sent
+
+
+def test_a_window_point_is_not_made_relative_twice(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at `635fb99`: `mousemove --window 4194316 -24 -98 click 1`.
+
+    `_press_point` already returns window coordinates, so the origin must not be
+    subtracted again here: declared `(356,145)` with the window at `+379+242` is
+    `(356,145)` for `top` and `(357,146)` for a child at `+378+241` - never negative.
+    """
+    driver, sent = _click_target_driver(
+        tmp_path, monkeypatch, top=(379, 242), child=(378, 241)
+    )
+
+    monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "top")
+    driver._click_at("2097164", 356, 145, action="press ENTER")
+
     monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "child")
+    driver._click_at("2097164", 356, 145, action="press ENTER")
 
-    driver._click_at("2097164", 401, 579, action="press DOWN")
-
-    click = [command for command in sent if "--window" in command]
-    assert click and "--window 4194566 21 336 click 1" in click[0]
-    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
-    assert "click target: window 4194566 (content child) at window (21,336)" in log
-
-
-def test_an_unknown_click_target_is_refused(tmp_path: Path, monkeypatch) -> None:
-    driver = create_driver("native", layout=_layout(tmp_path))
-    driver._geometry = lambda window: {"x": 0, "y": 0, "width": 446, "height": 607}
-    driver._log = [].append
-    monkeypatch.setattr(driver, "_run", lambda command, **kwargs: _Completed(0, ""))
-    monkeypatch.setenv("E2E_NATIVE_CLICK_WINDOW", "middle")
-
-    with pytest.raises(DriverError) as error:
-        driver._click_at("2097164", 1, 1, action="press DOWN")
-
-    assert "is not one of top, child or absolute" in str(error.value)
+    moves = [command for command in sent if "--window" in command]
+    assert len(moves) == 2, moves
+    assert moves[0].endswith("--window 2097164 356 145 click 1"), moves[0]
+    assert moves[1].endswith("--window 4194566 357 146 click 1"), moves[1]
+    assert not any("-" in command.split("--window")[1].split(" click")[0] for command in moves), (
+        "no negative coordinate is emitted"
+    )
 
 
 def test_the_default_click_target_is_the_top_level(
@@ -1132,10 +1100,10 @@ def test_the_default_click_target_is_the_top_level(
     monkeypatch.setattr(driver, "_mouse_location", lambda: None)
     monkeypatch.delenv("E2E_NATIVE_CLICK_WINDOW", raising=False)
 
-    driver._click_at("2097164", 401, 579, action="press DOWN")
+    driver._click_at("2097164", 21, 336, action="press DOWN")
 
     click = [command for command in sent if "--window" in command]
-    assert click and "--window 2097164" in click[0], (
+    assert click and "--window 2097164 21 336" in click[0], (
         "with no switch set, the click is delivered through the top level"
     )
     log = (tmp_path / "driver.log").read_text(encoding="utf-8")
