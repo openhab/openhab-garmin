@@ -469,13 +469,17 @@ run, so the results are not attributable to the app).
   Wine 6.0.3 and the black device area (see
   [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image)).
 
-  **Goldens are per driver.** The three committed ones (`fenix7/homepage.png`,
-  `fenix7/unsupported-widget-error.png`, `edge1060/homepage.png`) were captured under
-  Wine and are `409×600`; they do not describe the native window (`446×607`) and must
-  not be trusted until they are re-captured there. **Results recorded before the
-  migration were produced by Wine**: the coverage table summarises across both drivers
-  and does not distinguish them scenario by scenario, so a claim "covered" is backed by
-  a run on whichever driver was in use at the time.
+  **Goldens are per driver.** `fenix7/homepage.png` and
+  `fenix7/unsupported-widget-error.png` are **native captures, `446×607`**, taken on the
+  22.04 runner after the migration (the Wine-era pair was `409×600`). `edge1060/homepage.png`
+  is still a **Wine capture (`675×1024`)** and is not valid for native: re-capturing it
+  needs a native `edge1060` launch, which currently does not reach the app at all
+  (`smoke/launch-and-poll --device edge1060` ends without an `E2E:CONNECTION` event and
+  without a single request, 243 s), so that device's golden is a recorded gap rather than
+  a verified baseline. **Results recorded before the migration were produced by Wine**:
+  the coverage table summarises across both drivers and does not distinguish them
+  scenario by scenario, so a claim "covered" is backed by a run on whichever driver was
+  in use at the time.
 
   **Menu flake, stated so nobody reads it as a broken test.** The native menu
   accelerator either opens the menu on the first attempt or not at all in that run

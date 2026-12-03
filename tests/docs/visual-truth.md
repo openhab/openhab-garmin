@@ -691,8 +691,8 @@ capture set, the policy is deliberately narrow:
   from `6.0.3` says nothing about `6.0.4`, a golden from `fenix7` says nothing
   about `edge540`, and a whole-window golden from Wine says nothing about the
   native build: the device screen is pixel-identical, but the window chrome is
-  not (409×600 under Wine and 446×700 native for fenix7 on the current build;
-  446×607 in the #402 spike).
+  not (409×600 under Wine; **446×607 native** for fenix7 on the current build,
+  which is what the committed `fenix7` goldens are).
 - The first capture is taken with `--update-goldens`, reviewed by a human, and
   committed. The review record names the reviewer, the simulator version and
   the string bundle version.

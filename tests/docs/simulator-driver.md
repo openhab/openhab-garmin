@@ -1430,8 +1430,10 @@ Three things, and only these three, are needed to get a window:
 | `GTK_THEME=Adwaita`, `GDK_BACKEND=x11` | the theme and backend are explicit rather than inherited |
 | device definitions in `$HOME/.Garmin/ConnectIQ/Devices` | the Linux build reads the same location as `monkeyc`; `python -m e2e link-devices` already stages it |
 
-**No window manager is needed.** Xvfb alone maps a 446×700 window titled
-`CIQ Simulator - fēnix® 7 / quatix® 7 (5.2.0)`. `matchbox-window-manager` was
+**No window manager is needed.** Xvfb alone maps a **446×607** window titled
+`CIQ Simulator - fēnix® 7 / quatix® 7 (5.2.0)` (measured on the 22.04 runner;
+an earlier spike saw 446×700 on a different build, which is why the capture
+never assumes a geometry). `matchbox-window-manager` was
 tried and is actively unhelpful: it maximises the window to the display size,
 which destroys the `display.location` rectangle (fenix7: `x=77, y=146, 260×260`)
 that pixel checks crop to.
@@ -2241,24 +2243,29 @@ Remaining gate, in order:
    recorded here.
 1. `extended/connection-ble-offline`: the offline command refusal and toast.
 
-The three goldens are tied to the simulator build that captured them, and they
-were captured on Wine. They need re-capturing on the native build at 446x700 and
-review as **new baselines** (never an overwrite to make a run pass):
+The two `fenix7` goldens were **re-captured on the native build** (`446×607`) and
+independently reviewed against the live trace; they are the current baselines:
 
-- `tests/goldens/fenix7/homepage.png`
-- `tests/goldens/fenix7/unsupported-widget-error.png`
-- `tests/goldens/edge1060/homepage.png`
+- `tests/goldens/fenix7/homepage.png` — native capture
+- `tests/goldens/fenix7/unsupported-widget-error.png` — native capture
 
-Until that review, a native run that compares those goldens may differ for the
-simulator-build reason alone; say which driver produced a golden in the review
-notes rather than adjusting the baseline.
+The third is still a Wine capture and **not** a native baseline:
+
+- `tests/goldens/edge1060/homepage.png` — Wine, `675×1024`. Re-capturing it needs a
+  native `edge1060` launch, and that currently ends before the app is reached (no
+  `E2E:CONNECTION`, no request, 243 s), so the device is a recorded gap rather than
+  a verified capture.
+
+A golden is a **new baseline**, never an overwrite to make a run pass: say which
+driver produced it in the review notes, and compare rather than re-capture when a
+run fails for a behaviour reason.
 
 ### Two traps when driving either simulator
 
 - **The device canvas is not at `display.location`, and its scale differs per
   build.** The #402 spike measured the 260×260 screen drawn at 309×309 at
-  `(53,147)` in a 446×607 native window; the current native build is 446×700 and
-  the declared rectangle lands on window background, so the canvas is
+  `(53,147)` in a 446×607 native window; the current native build is also
+  446×607 and the declared rectangle lands on window background, so the canvas is
   **measured** at every native start (see "The native driver does") and its size
   must equal the device's declared screen. Wine maps `display.location` 1:1 in
   its 409×600 window and `E2E_WINE_SCREEN_RECT` pins a different rectangle for

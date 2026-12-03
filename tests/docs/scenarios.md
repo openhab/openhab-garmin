@@ -419,13 +419,13 @@ say the layout, truncation or glyphs are right on a device, and that question
 is answered only by a human looking at a capture from the native simulator, the
 Wine simulator, or hardware. Because the window geometry is simulator-specific,
 a golden is valid for one simulator build **and one driver** — the window chrome
-differs (409×600 under Wine, 446×700 native for fenix7 on the current build;
-446×607 in the #402 spike) even when the device
-screen is pixel-identical — and is re-captured, not compared, after an upgrade or
-a driver switch. Say which driver captured a golden in its review notes. On
-native the capture is the root window cropped to the simulator window (the
-window id captures black), and the device canvas inside it is measured at start;
-a single-colour capture is refused rather than compared.
+differs (409×600 under Wine; **446×607 native** for fenix7 on the current build,
+which is what the two committed `fenix7` goldens are captured at) even when the
+device screen is pixel-identical — and is re-captured, not compared, after an
+upgrade or a driver switch. Say which driver captured a golden in its review
+notes. On native the capture is the root window cropped to the simulator window
+(the window id captures black), and the device canvas inside it is measured at
+start; a single-colour capture is refused rather than compared.
 
 **The golden is the whole simulator window, and the app's screen is never
 assumed to be centred, square or even inside a known rectangle.** Devices differ
@@ -438,14 +438,22 @@ in all three ways, and the window capture handles each without a rectangle:
 | `edge1050` | rectangle | 752×961 | 480×800 at (136,6) | bezel almost gone at the top |
 | `edge1060` | rectangle | 675×984 | 480×800 at (97,1) | **top cut**: 1 px from the top, no bezel above |
 
-`fenix7` and `edge1060` are captured (`tests/goldens/<device>/homepage.png`), and
-the two prove the rule at its extremes: a round phone-free watch and a top-cut
-rectangle whose display starts one pixel from the top of the art. Each is verified
-with the scenario's device override:
+`fenix7` has a native golden (`tests/goldens/fenix7/homepage.png`, 446×607) and
+`edge1060` has a Wine-era one (`675×1024`) that is **not valid for native**. The
+pair was designed to prove the rule at its extremes — a round phone-free watch
+and a top-cut rectangle whose display starts one pixel from the top of the art —
+but only the `fenix7` half is currently proven on the supported driver. Capture
+`edge1060` with the scenario's device override:
 
 ```bash
-python -m e2e run smoke/launch-and-poll --driver wine --device edge1060
+python -m e2e run smoke/launch-and-poll --driver native --device edge1060
 ```
+
+On native that run currently ends **before the app is reached**: no
+`E2E:CONNECTION` event, no request, 243 s. So `edge1060` is a recorded native gap,
+not a captured device. It declares the navigation keys, unlike `edge1050`, which
+means the failure is in the native input path rather than the device definition —
+a question for the driver, not the golden design.
 
 `edge1050` (y=6) is **blocked** for a different reason — its `simulator.json`
 declares only `start` and `lap` hit areas, with no `up`/`down`/`enter`, so the
