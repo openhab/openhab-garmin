@@ -1141,6 +1141,35 @@ def test_the_default_click_target_is_the_content_child(
     assert "content child" in log
 
 
+def test_the_guest_menu_bar_yields_its_labels(tmp_path: Path, monkeypatch) -> None:
+    """Measured at `9edcbc2`: the guest's strip read as `1 label run [0-446]`.
+
+    The strip it sent back is a real menu bar - border rows 0-4 and 22-24, glyphs around
+    row 7 - but the reader counted the border line as ink, so every column was inked and
+    the whole width merged into one run. Rows that span the width are borders now.
+    """
+    from menu_bar_strip import LABELS, strip
+
+    pixels, width, height = strip()
+
+    runs = ink_runs(pixels, width, height)
+
+    assert len(runs) == len(LABELS), f"one run per label: {runs}"
+    point = settings_point(runs, height)
+    assert point is not None
+    assert point[0] == (LABELS[1][0] + LABELS[1][1]) // 2
+
+
+def test_a_popup_over_the_bar_has_no_labels(tmp_path: Path, monkeypatch) -> None:
+    """The other half: a uniformly inked strip is not a menu bar, and says so."""
+    from menu_bar_strip import strip
+
+    pixels, width, height = strip(covered=True)
+
+    assert ink_runs(pixels, width, height) == []
+    assert settings_point([], height) is None
+
+
 def test_the_label_read_refuses_an_open_popup(tmp_path: Path, monkeypatch) -> None:
     """A fully inked strip is an open popup, not a reader failure."""
     driver = _popup_driver(tmp_path, monkeypatch, closable=True)

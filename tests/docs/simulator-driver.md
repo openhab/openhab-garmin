@@ -1441,6 +1441,34 @@ Two rules follow, and both are now the code:
 `_menu_state` now names the baseline it used: `N child window(s), K viewable at
 action baseline [ids], V viewable now, D newly viewable ([ids])`.
 
+### The menu-bar reader ignores border rows
+
+Measured at `9edcbc2`, from the `menu-bar-strip.png` the guest returned (446x26, 205
+colours):
+
+| rows | content |
+| --- | --- |
+| 0-4 | a border: two colours, a darker line across all 446 columns |
+| 7 | glyphs, 31 colours |
+| 22-24 | the lower border, `(222,221,220)` / `(165,165,163)` |
+
+That is a genuine menu bar, and the reader still reported
+`1 label run(s) [0-446] -> Settings at not found`: it took the strip's most common colour
+as the background and counted the **border line** as ink, so every column was inked and
+the whole width merged into one run. The conclusion drawn from it ("a popup covers the
+bar") was wrong twice over - the sampled capture comparison said _unchanged_, which
+agreed with the measurement.
+
+A row whose ink covers at least 95% of the width is now treated as a border and dropped
+before the column runs are computed. A strip with no text rows left - which is what a
+popup over the bar looks like - yields no runs, and the reader says so, which is the
+correct answer for a bar with no labels to click.
+
+The test fixture is the measured **structure** (border rows, glyph row, six label spans),
+not the guest's PNG: that file lives on the VM and cannot be fetched from the workstation.
+When it can be copied into the tree, replace `tests/menu_bar_strip.py` with it - a reader
+test built from the artefact that actually failed is the cheapest kind.
+
 ### Which window receives the click: the content child
 
 `E2E_NATIVE_CLICK_WINDOW` chooses the window a click is delivered to, and the default is

@@ -36,6 +36,14 @@ MIN_LABEL_WIDTH = 6
 #: Index of ``Settings`` in the measured top-level label order (after ``File``).
 SETTINGS_LABEL_INDEX = 1
 
+#: A row whose ink covers at least this fraction of the width is a **border**, not
+#: text: it spans the strip edge to edge. Measured on the guest's 446x26 strip
+#: (`9edcbc2`): rows 0-4 are a two-colour border with a darker line across all 446
+#: columns, row 7 is glyphs (31 colours), rows 22-24 are the lower border. Counting the
+#: border as ink made every column inked, merged the whole width into `1 label run
+#: [0-446]`, and reported `Settings at not found` for a perfectly good menu bar.
+ROW_BORDER_FRACTION = 0.95
+
 
 def ink_runs(
     pixels: Sequence[Tuple[int, int, int]],
@@ -45,14 +53,21 @@ def ink_runs(
     delta: int = INK_DELTA,
     gap: int = INK_GAP,
     min_width: int = MIN_LABEL_WIDTH,
+    border_fraction: float = ROW_BORDER_FRACTION,
 ) -> List[Tuple[int, int]]:
-    """Column runs that contain ink in a ``width x height`` pixel block.
+    """Column runs of **text** in a ``width x height`` pixel block.
 
-    ``pixels`` is row-major, as :func:`e2e.sim.native.parse_pixel_dump` returns
-    it. The most common colour in the block is its background; a column is inked
-    when any of its pixels differs from that background by more than ``delta`` in
-    any channel. Runs separated by fewer than ``gap`` columns are merged, and
-    runs narrower than ``min_width`` are dropped.
+    ``pixels`` is row-major, as :func:`e2e.sim.native.parse_pixel_dump` returns it. The
+    most common colour in the block is its background; a pixel is ink when it differs
+    from that background by more than ``delta`` in any channel.
+
+    Rows that are (almost) fully inked are dropped first: a border line spans the strip
+    edge to edge and would otherwise mark every column, which is exactly how a real menu
+    bar read as one run at `9edcbc2`. Runs are then taken over the remaining rows,
+    merged across ``gap`` columns and filtered to ``min_width``.
+
+    A strip with no text rows - a popup covering the bar is uniformly inked - returns
+    ``[]``, which is the right answer: there are no labels to click.
     """
     if width <= 0 or height <= 0 or len(pixels) < width * height:
         return []
@@ -61,15 +76,23 @@ def ink_runs(
         counts[pixel] = counts.get(pixel, 0) + 1
     background = max(counts.items(), key=lambda item: item[1])[0]
 
+    def is_ink(pixel: Tuple[int, int, int]) -> bool:
+        return any(abs(pixel[i] - background[i]) > delta for i in range(3))
+
+    text_rows: List[int] = []
+    for y in range(height):
+        offset = y * width
+        inked_columns = sum(
+            1 for x in range(width) if is_ink(pixels[offset + x])
+        )
+        if 0 < inked_columns < border_fraction * width:
+            text_rows.append(y)
+    if not text_rows:
+        return []
+
     inked: List[bool] = []
     for x in range(width):
-        column = False
-        for y in range(height):
-            pixel = pixels[y * width + x]
-            if any(abs(pixel[i] - background[i]) > delta for i in range(3)):
-                column = True
-                break
-        inked.append(column)
+        inked.append(any(is_ink(pixels[y * width + x]) for y in text_rows))
 
     runs: List[Tuple[int, int]] = []
     start: Optional[int] = None
