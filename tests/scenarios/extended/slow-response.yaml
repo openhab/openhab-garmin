@@ -5,6 +5,15 @@
 # sitemap and keeps polling. openHAB itself stays healthy because only the shim
 # delays the response.
 #
+# The delayed body must be a *valid* sitemap: a homepage without widgets is a
+# parse error by design (`SitemapHomepage` treats an empty `widgets` array as
+# useless), and the previous body here had `"widgets": []`. That turned this
+# scenario into a test of the app's JSON error path - `SITEMAP;result=error`
+# then `ERROR;kind=critical;id=json-parsing` - and the `never_error_view`
+# assertion failed on correct app behaviour (measured at #446: three delayed
+# polls, three critical parse errors, then the real sitemap applied). The delay
+# is what this scenario varies; the body is only the thing being applied.
+#
 # The Connect IQ SDK 9.3.0 API has no :timeout option for makeWebRequest and
 # does not document a request timeout default, so neither the app nor the
 # harness can turn a slow response into a timeout. This scenario therefore
@@ -46,7 +55,7 @@ shim:
       delay_ms: 4000
       response:
         status: 200
-        body: '{"homepage":{"id":"slow","widgets":[]}}'
+        body: '{"homepage":{"id":"slow","title":"Slow response","widgets":[{"type":"Text","label":"Slow response"}]}}'
         content_type: application/json
 
 steps:
