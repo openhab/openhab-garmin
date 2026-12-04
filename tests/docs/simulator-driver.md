@@ -222,7 +222,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
 | `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
 | `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
@@ -1557,6 +1557,27 @@ address it, and they are tried in this order, each measured:
    `xdotool windowactivate --sync` when a WM answers and `windowfocus` when none
    does, and records the WM name and `_NET_ACTIVE_WINDOW` in every menu failure.
    `matchbox` is not used: it is recorded as destroying the screen rectangle.
+
+**Measured at `2b6d76d`: none of that policy had ever been in force.** The
+entrypoint wrote `<position force="no</position>` (an unclosed element with an
+unescaped `<`), so openbox rejected the whole file:
+
+```text
+/tmp/e2e-openbox-rc.xml:16: parser error : Unescaped '<' not allowed in attributes values
+      <position force="no</position>
+```
+
+It ran on **defaults** and mapped an "Openbox Syntax Error" dialog that held
+`_NET_ACTIVE_WINDOW` and `getwindowfocus` for long stretches (measured: 40+ s at
+the start of one run, and again at the end of a failing one). A dialog that takes
+the active window at arbitrary moments is the intermittent first-press thief: the
+key is sent while it owns the window and reaches nothing. **Every native
+measurement before this fix ran under openbox's defaults, not the focus policy
+above** (`focusNew no`, `followMouse no`, `focusLast yes`, `underMouse no`,
+`raiseOnFocus no`, `decor no`). The element is closed, the entrypoint runs
+openbox with `--sync` and fails on a `parser error` line or a "Syntax Error"
+window instead of warning, and a unit test parses the generated rc as XML.
+
 1. **Click the `Settings` label.** A pointer clicks this window reliably (the
    offline-command press is a verified click), so the third variant reads the
    menu bar out of the window capture and clicks it: the top

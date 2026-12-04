@@ -271,6 +271,44 @@ def test_entrypoint_fails_when_the_display_never_comes_up() -> None:
     assert "Xvfb did not start" in failure
 
 
+def _openbox_rc() -> str:
+    """The XML the entrypoint writes to ``/tmp/e2e-openbox-rc.xml``."""
+    text = _entrypoint()
+    start = text.index("<<'OPENBOX_RC'\n") + len("<<'OPENBOX_RC'\n")
+    end = text.index("\nOPENBOX_RC\n", start)
+    return text[start:end] + "\n"
+
+
+def test_the_openbox_config_is_well_formed_xml() -> None:
+    """Measured on the VM: a malformed rc made openbox ignore the whole policy.
+
+    The entrypoint wrote ``<position force="no</position>``; openbox rejected
+    the file with ``parser error : Unescaped '<' not allowed in attributes
+    values``, ran on defaults and mapped a "Syntax Error" dialog that stole the
+    active window. Parsing the generated text is the regression guard - there is
+    no Docker in this tier.
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(_openbox_rc())
+    assert root.tag.endswith("openbox_config")
+    for tag in ("focusNew", "followMouse", "focusLast", "underMouse", "raiseOnFocus"):
+        assert root.find(f".//{{*}}{tag}") is not None, f"{tag} is missing"
+    position = root.find(".//{*}position")
+    assert position is not None
+    assert position.get("force") == "no"
+
+
+def test_entrypoint_fails_when_openbox_rejects_the_config() -> None:
+    """A rejected config is not a degraded WM: the focus policy is not in force."""
+    text = _entrypoint()
+    assert 'openbox --config-file "$openbox_rc" --sync' in text
+    assert "parser error" in text
+    assert "Syntax Error" in text
+    marker = text.index("if grep -q 'parser error'")
+    assert "exit 1" in text[marker:], "a rejected config must stop the container"
+
+
 def test_entrypoint_records_its_hash_before_anything_expensive() -> None:
     """The script is baked, the harness is mounted, so the two can diverge.
 
