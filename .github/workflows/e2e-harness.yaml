@@ -170,7 +170,7 @@ jobs:
 
       - name: Upload openHAB log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openhab-${{ matrix.profile }}-log
           path: |
