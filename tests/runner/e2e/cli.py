@@ -105,7 +105,7 @@ from .settings import SettingsError, load_settings, scenario_settings
 from .shim import ShimClient, ShimError
 from .trace import parse_lines
 from .sim import DRIVER_NAMES, Button, create_driver
-from .sim.wine import ENV_KEY_PREFIX
+from .sim.wine import ENV_KEY_PREFIX, wine_version
 from .variants import (
     check_coverage,
     combinations,
@@ -400,9 +400,27 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return _fail("no scenarios matched")
 
     dry_run = bool(args.dry_run)
-    driver_name = args.driver or ("null" if dry_run else "wine")
+    # `native` is the supported driver as of the migration recorded in #428: the wine
+    # simulator cannot change connection mode while the app runs, and this image is
+    # 22.04, where `native` is the one that works. `--driver wine` stays selectable for
+    # the 24.04 host where `native` cannot run, and to reproduce the failure below.
+    driver_name = args.driver or ("null" if dry_run else "native")
     if driver_name not in DRIVER_NAMES:
         return _fail(f"unknown driver {driver_name!r}; known: {', '.join(DRIVER_NAMES)}")
+    if driver_name == "wine" and not dry_run:
+        version = wine_version()
+        if version and version.startswith("wine-6.0"):
+            return _fail(
+                f"--driver wine does not work in this image: it ships {version}, "
+                "which cannot push the app to the simulator. The window appears, "
+                "monkeydo connects, and then there is no console output and no "
+                "CIQ_LOG.YML (the device area stays black).\n"
+                "Wine needs an Ubuntu 24.04 runner, and native needs 22.04 (24.04 "
+                "dropped webkit2gtk-4.0), so the two cannot share this image: this "
+                "one is 22.04 and native is the supported driver here.\n"
+                "Use the default (native), or run Wine on a 24.04 host where native "
+                "cannot run."
+            )
 
     # `run` identifies the profile from the live stack, so `--profile` is only
     # an assertion. It is checked once, before any scenario, because running the
@@ -478,6 +496,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 if args.prg:
                     prg = Path(args.prg)
                 else:
+                    # A scenario that asserts a startup state reached before the
+                    # app connects can need the widget manifest; its own
+                    # `build_profile` wins over the run's.
+                    profile = scenario.build_profile or args.build_profile
                     # Properties are compiled in, so a PRG is only valid for the
                     # device, the build profile and the effective settings it was
                     # built with. The directory names exactly those inputs (and
@@ -487,7 +509,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         artifacts / "build",
                         device.id,
                         settings=settings,
-                        profile=args.build_profile,
+                        profile=profile,
                     )
                     if key_dir not in built:
                         built_prg = build_prg(
@@ -498,7 +520,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                             jungle=_jungle_override(args),
                             developer_key=developer_key,
                             settings=settings,
-                            profile=args.build_profile,
+                            profile=profile,
                         )
                         print(f"jungle: {built_prg.jungle_note}")
                         print(f"profile: {built_prg.profile_note}")
@@ -777,7 +799,7 @@ def _cmd_contract_test(args: argparse.Namespace) -> int:
     if invalid:
         return _fail(invalid)
     layout = None
-    if args.driver == "wine":
+    if args.driver in ("wine", "native"):
         layout = load_layout()
     workdir = _artifacts_dir(args) / "contract" / args.driver
     driver = create_driver(
@@ -958,8 +980,8 @@ def _cmd_language_scan(args: argparse.Namespace) -> int:
 
 def _cmd_simulator_probe(args: argparse.Namespace) -> int:
     """Probe the simulator's menu bar, then restart into each start-up mode."""
-    if args.driver != "wine":
-        return _fail("simulator-probe needs a real simulator; use --driver wine")
+    if args.driver not in ("wine", "native"):
+        return _fail("simulator-probe needs a real simulator; use --driver wine or --driver native")
     prg = Path(args.prg)
     if not prg.is_file():
         return _fail(f"--prg {prg} is not a file")
@@ -973,7 +995,7 @@ def _cmd_simulator_probe(args: argparse.Namespace) -> int:
     settings = load_settings(args.settings)
     workdir = _artifacts_dir(args) / "simulator-probe"
     driver = create_driver(
-        "wine",
+        args.driver,
         layout=load_layout(),
         artifact_dir=workdir,
         log=lambda message: print(message),
@@ -1497,7 +1519,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument("--device", help="override the device for every scenario")
-    run.add_argument("--driver", choices=DRIVER_NAMES, help="simulator driver (default: wine, or null with --dry-run)")
+    run.add_argument("--driver", choices=DRIVER_NAMES, help="simulator driver (default: native; null with --dry-run; wine only on a 24.04 runner, where native cannot run)")
     run.add_argument("--dry-run", action="store_true", help="no Docker, no SDK, no simulator: exercise scenario wiring only")
     run.add_argument(
         "--update-goldens",

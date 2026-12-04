@@ -243,7 +243,7 @@ def run_contract(
 
                 The app reaches the sitemap by selecting its glance entry, and that
                 needs the entry focused first: page down once, then select. `wait_ready`
-                runs exactly that sequence (see `WineSimulatorDriver.launch`), so this
+                runs exactly that sequence (see the driver's `launch`), so this
                 case fails only when the transition still did not happen.
         """
         parsed = parse_lines(list(driver.events()))
@@ -523,6 +523,11 @@ def run_contract(
         `E2E:SITEMAP;result=unchanged` instead of requesting its own. Without
         this case, a run that leaks the cache looks like a navigation or
         protocol failure for every scenario after the first.
+
+        `relaunch_app(clear_data=True)` deletes `APPS/DATA` and `APPS/TEMP`; the
+        persisted property table is deleted before the simulator starts, not on a
+        relaunch (deleting it while the simulator runs crashes the app). So the
+        app must come up from its compiled settings and this scenario's values.
         """
         relaunch = getattr(driver, "relaunch_app", None)
         if relaunch is None:
@@ -554,11 +559,10 @@ def run_contract(
                 "the app showed an error view after its storage was cleared "
                 f"(ERRORVIEW id={error_views[-1].get('id')}); a launch that lands "
                 "on an error view is not a working app, so this case cannot pass.\n"
-                "The reset must clear only the sitemap cache (GARMIN/APPS/DATA and "
-                "APPS/TEMP). Removing GARMIN/APPS/SETTINGS or GARMIN/Settings "
-                "breaks AppSettings during initialisation "
-                "(`Unexpected Type Error` at AppSettings.mc:128). See "
-                "logs/CIQ_LOG.YML and logs/driver.log."
+                "The reset deletes only the sitemap cache (APPS/DATA and "
+                "APPS/TEMP); the property store is not touched by a relaunch, so "
+                "the app must come up from its compiled settings and this "
+                "scenario's values. See logs/CIQ_LOG.YML and logs/driver.log."
             )
         if not working:
             raise AssertionError(
@@ -618,6 +622,35 @@ def run_contract(
             )
 
     cases.append(_run_case("events", events))
+
+    def canvas_click_focus_only() -> object:
+        """A button-1 click at the canvas centre must not reach the app.
+
+        The click is the candidate for granting GTK widget focus. If the app
+        handles it, it can select and send a command, so it must not be used;
+        the native build's synthetic clicks are documented as ignored, and this
+        case measures that on the device under test instead of assuming it.
+        """
+        mark = len(driver.events())
+        driver.tap(device.screen_width // 2, device.screen_height // 2, 1)
+        time.sleep(0.5)
+        events = parse_lines(list(driver.events())[mark:])
+        handled = [
+            event
+            for event in events
+            if event.event in ("INPUT", "SELECT", "FOCUS", "VIEW", "COMMAND")
+        ]
+        if handled:
+            raise AssertionError(
+                "a button-1 click at the canvas centre reached the app "
+                f"({'; '.join(event.describe() for event in handled)}), so it "
+                "cannot grant focus without selecting. Do not use click-to-focus."
+            )
+        return "a button-1 click at the canvas centre produced no app event"
+
+    if driver.supports_events and device.supports_touch:
+        cases.append(_run_case("canvas-click-focus-only", canvas_click_focus_only))
+
     cases.append(_run_case("stop", driver.stop))
 
     return cases

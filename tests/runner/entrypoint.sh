@@ -98,6 +98,82 @@ else
     fi
 fi
 
+# A window manager, because input needs an *active* window. Measured at 4dad35c:
+# with a bare Xvfb nothing is ever active, and the simulator's alt+s accelerator
+# opened no menu at all in either transition scenario (three attempts, two
+# variants, zero new windows), while the same sequences had opened menus minutes
+# earlier. openbox gives GTK one active window; matchbox is not used because the
+# driver docs record it destroying the screen rectangle, which breaks canvas
+# detection and the goldens.
+#
+# Decorations are disabled: a titlebar would move the client window and change
+# what a capture covers, and the driver's canvas detection and its 446x700
+# goldens are anchored to the window as it is. `wmctrl -m` is the proof that a
+# WM owns the root, so a silently dead openbox fails loudly here instead of
+# looking like a broken accelerator later.
+if wmctrl -m >/dev/null 2>&1; then
+    echo "using the window manager already running on $DISPLAY: $(wmctrl -m | sed -n 's/^Name: //p')"
+elif command -v openbox >/dev/null 2>&1; then
+    openbox_rc=/tmp/e2e-openbox-rc.xml
+    cat >"$openbox_rc" <<'OPENBOX_RC'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <theme><name>Clearlooks</name></theme>
+  <desktops><number>1</number></desktops>
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+    <focusLast>yes</focusLast>
+    <underMouse>no</underMouse>
+    <raiseOnFocus>no</raiseOnFocus>
+  </focus>
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <maximized>no</maximized>
+      <position force="no"/>
+    </application>
+  </applications>
+</openbox_config>
+OPENBOX_RC
+    openbox --config-file "$openbox_rc" --sync --sm-disable >/tmp/openbox.log 2>&1 &
+    wm_ready=false
+    for _ in $(seq 1 40); do
+        if wmctrl -m 2>/dev/null | grep -q '^Name: openbox'; then
+            wm_ready=true
+            break
+        fi
+        sleep 0.25
+    done
+    # A rejected config is not a degraded WM, it is no WM: openbox ignores the
+    # whole file, runs on defaults and maps a "Syntax Error" dialog that steals
+    # the active window at arbitrary moments. Measured on the VM: the dialog held
+    # _NET_ACTIVE_WINDOW for 40+ s and made the first press after a launch a coin
+    # flip. Fail the container instead of looking like a broken accelerator.
+    if grep -q 'parser error' /tmp/openbox.log 2>/dev/null; then
+        echo "error: openbox rejected $openbox_rc, so none of its focus policy" >&2
+        echo "       is in force and its dialog steals input. The parser said:" >&2
+        sed -n 's/^/         /p' /tmp/openbox.log >&2
+        exit 1
+    fi
+    if wmctrl -l 2>/dev/null | grep -q 'Syntax Error'; then
+        echo "error: openbox mapped a 'Syntax Error' dialog; $openbox_rc is" >&2
+        echo "       malformed, so the documented focus policy is not in force." >&2
+        echo "       See /tmp/openbox.log." >&2
+        exit 1
+    fi
+    if [ "$wm_ready" = "true" ]; then
+        echo "started the window manager on $DISPLAY: $(wmctrl -m | sed -n 's/^Name: //p')"
+    else
+        echo "warning: openbox did not take the root window on $DISPLAY; the" >&2
+        echo "         simulator's menu accelerators may not reach the menu bar." >&2
+        echo "         See /tmp/openbox.log; the driver records the missing WM." >&2
+    fi
+else
+    echo "warning: openbox is not installed, so no window owns the root and the" >&2
+    echo "         simulator's menu accelerators may not work (see the driver docs)." >&2
+fi
+
 sdk_workdir="${CIQ_SDK_WORKDIR:-/tmp/ciq-sdk}"
 sdk_source="${CIQ_SDK_MOUNT:-${CIQ_SDK_ROOT:-}}"
 

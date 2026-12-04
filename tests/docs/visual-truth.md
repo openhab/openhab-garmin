@@ -173,7 +173,7 @@ workstation on 2026-11-25. The note marks the difference.
 | The maintainer's Windows simulator accepts real clicks and renders | Reported by the maintainer, simulator 6.0.3; #396 closed | Input works on Windows, so the limitation is the environment, not the app. This is a report, not a measurement in this repository. |
 | The glance crash under Wine 6.0.4 is a Wine artefact | #396, closed; [simulator-driver.md](simulator-driver.md#glance-the-build-profiles) | The app is not being "fixed" for a Wine bug. |
 | Device language is a numeric simulator index | [simulator-driver.md](simulator-driver.md#language-is-a-numeric-index), `tests/config/simulator-languages.json` | All six languages are provisionable: `eng` 0, `fre` 6, `deu` 7, `ita` 11, `pol` 13, `spa` 18. |
-| Device buttons are declared hit areas, not keys | `simulator.json` `keys[].location`, `display.location`; [simulator-driver.md](simulator-driver.md#input) | A driver, if one exists, must click declared rectangles; the same facts feed the unit-level layout tests. |
+| Device buttons are declared hit areas, not keys | `simulator.json` `keys[].location`, `display.location`; [simulator-driver.md](simulator-driver.md#input) | The declared rectangles are the button geometry and feed the unit-level layout tests. They are not the delivered path on native: keys are delivered there and synthetic clicks at device coordinates are not ([measured](simulator-driver.md#keys-are-delivered-synthetic-clicks-at-device-coordinates-are-not)). |
 | The simulator rejects sitemaps above 16,384 bytes | [fixture-limits.md](fixture-limits.md) | A fixture cannot be grown to cover every rendering case; split it or test at the drawable level. |
 | The unit-test tier exists and runs | [unit-tests.md](unit-tests.md): 18/18 PASS on fenix7, about two minutes including the build | The off-screen route has a working runner and a build path already. |
 | `View.onLayout` and `View.onUpdate` are public in SDK 9.3.0 | Observed in `api.debug.xml` on this workstation, 2026-11-25 | A unit test is allowed by the language to call them with a `Dc`. |
@@ -686,10 +686,13 @@ capture set, the policy is deliberately narrow:
 
 - A golden exists only for a screen the VM can produce without input: the
   glance, the configuration-error view, or another launch-time screen.
-- The golden is per **device**, **language**, **build profile** and **simulator
-  version**. The filename or the metadata records all four. A golden from
-  `6.0.3` says nothing about `6.0.4`, and a golden from `fenix7` says nothing
-  about `edge540`.
+- The golden is per **device**, **language**, **build profile**, **simulator
+  version** and **driver**. The filename or the metadata records them. A golden
+  from `6.0.3` says nothing about `6.0.4`, a golden from `fenix7` says nothing
+  about `edge540`, and a whole-window golden from Wine says nothing about the
+  native build: the device screen is pixel-identical, but the window chrome is
+  not (409×600 under Wine; **446×607 native** for fenix7 on the current build,
+  which is what the committed `fenix7` goldens are).
 - The first capture is taken with `--update-goldens`, reviewed by a human, and
   committed. The review record names the reviewer, the simulator version and
   the string bundle version.

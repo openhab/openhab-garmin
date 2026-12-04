@@ -53,6 +53,7 @@ import yaml
 from shim.faults import ShimScriptError, parse_script
 
 from .assertions import DEFAULT_MAX_DIFF_RATIO
+from .build import PROFILES
 from .config import SCENARIO_DIR, ConfigError, load_devices
 from .scope import find_unknown_ids, load_scope
 from .settings import ALL_PROPERTIES
@@ -275,10 +276,13 @@ def _step_stop(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
 
 
 def _step_wait(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
-    _reject_unknown(raw, {"action", "ms"}, where)
+    _reject_unknown(raw, {"action", "ms", "description"}, where)
     if "ms" not in raw:
         raise ScenarioError(f"{where}: 'ms' is required")
-    return {"ms": _int(raw["ms"], f"{where}.ms", 1, 600_000)}
+    params: Dict[str, Any] = {"ms": _int(raw["ms"], f"{where}.ms", 1, 600_000)}
+    if "description" in raw:
+        params["description"] = _string(raw["description"], f"{where}.description")
+    return params
 
 
 def _step_reset_shim(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
@@ -462,6 +466,30 @@ def _step_tap(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
         "y": _int(raw["y"], f"{where}.y", 0),
         "count": _int(raw.get("count", 1), f"{where}.count", 1, 100),
     }
+
+
+def _step_connection(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
+    """Change the simulator's connection mode while the app is running.
+
+    The step is proven by a **new** ``E2E:CONNECTION;mode=<target>`` line from
+    the app after the action, never by the menu click: the engine fails the step
+    when the app does not report the transition. A mode equal to the current one
+    is rejected by the preflight, because the app only emits the event on a
+    change, so such a step could only ever fail (or, worse, match the start-up
+    line).
+    """
+    _reject_unknown(raw, {"action", "mode", "timeout_ms", "description"}, where)
+    if "mode" not in raw:
+        raise ScenarioError(f"{where}: 'mode' is required")
+    params: Dict[str, Any] = {
+        "mode": _enum(raw["mode"], f"{where}.mode", MODES),
+    }
+    params["timeout_ms"] = _int(
+        raw.get("timeout_ms", 60_000), f"{where}.timeout_ms", 1_000, 600_000
+    )
+    if "description" in raw:
+        params["description"] = _string(raw["description"], f"{where}.description")
+    return params
 
 
 def _step_screenshot(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
@@ -703,6 +731,7 @@ _STEP_HANDLERS = {
     "wait_for_request": _step_wait_for_request,
     "press": _step_press,
     "tap": _step_tap,
+    "connection": _step_connection,
     "screenshot": _step_screenshot,
     "command": _step_command,
     "wait_for_event": _step_wait_for_event,
@@ -771,6 +800,12 @@ class Scenario:
     steps: Tuple[Step, ...]
     source: Path
     settings: Mapping[str, Any] = field(default_factory=dict)
+    #: The build profile this scenario needs, or ``None`` for the run's. A
+    #: scenario that asserts a startup state reached before the app connects
+    #: needs the widget manifest: with the ``watch-app`` manifest the simulator
+    #: exits that app before it renders (measured at #446 on the
+    #: `localisation-error-config-url*` rounds).
+    build_profile: Optional[str] = None
     shim_rules: Tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     notes: str = ""
     covers: Tuple[str, ...] = field(default_factory=tuple)
@@ -872,7 +907,7 @@ def load_scenarios(path: Path, known_devices: Optional[Sequence[str]] = None) ->
         mapping,
         {"name", "description", "tier", "suite", "device", "mode", "fixture",
          "openhab", "language", "languages", "timeout_s", "steps", "settings",
-         "shim", "notes", "covers", "manual_checks"},
+         "build_profile", "shim", "notes", "covers", "manual_checks"},
         str(path),
     )
 
@@ -938,6 +973,13 @@ def load_scenarios(path: Path, known_devices: Optional[Sequence[str]] = None) ->
         source=path,
         settings=({} if "settings" not in mapping
                   else _parse_settings(mapping["settings"], f"{path}: settings")),
+        build_profile=(
+            None
+            if "build_profile" not in mapping
+            else _enum(
+                mapping["build_profile"], f"{path}: build_profile", PROFILES
+            )
+        ),
         shim_rules=rules,
         notes=("" if "notes" not in mapping
                else _string(mapping["notes"], f"{path}: notes")),

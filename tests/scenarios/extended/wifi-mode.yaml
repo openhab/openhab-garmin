@@ -1,15 +1,34 @@
-# Extended: Wi-Fi mode does not poll.
+# Extended: a Wi-Fi start.
 #
-# In Wi-Fi mode the app fetches the sitemap once (sync) and then renders from
-# the cached copy: no polling, and item states are not refreshed
-# (docs/USAGE.md, "Wi-Fi"). The assertion is deliberately on the request count,
-# because that is what distinguishes Wi-Fi from BLE behaviour.
+# In Wi-Fi mode the app must enter Garmin's dedicated sync mode, perform its
+# network operations and then leave it again: no polling, item states not
+# refreshed (docs/USAGE.md, "Wi-Fi"). This scenario asserts the part of that
+# which the simulator can show - the app switches to Wi-Fi, makes exactly one
+# sitemap request through the sync, and does not poll afterwards.
 #
-# This scenario needs a cached sitemap, so it runs after any scenario that has
-# already populated the device cache (see tests/README.md, "Scenario order").
+# Two measured facts shape the steps (see #446):
+#
+# - The driver clears the app's storage before every launch, so a Wi-Fi start
+#   has **no cached sitemap** and performs the documented automatic startup
+#   sync. The poll count is therefore asserted *after* that sync, not as
+#   "zero requests": the old zero-request assertion was only true because the
+#   launch cleared the cache, and it could not distinguish "renders from the
+#   cache" from "has not synced yet".
+# - The sitemap must fit Garmin's sync channel. With `garmin_e2e` (12,430 B of
+#   JSON) the sync request comes back as `-402`
+#   (`NETWORK_RESPONSE_TOO_LARGE`); with `garmin_localisation` (11,224 B) it
+#   succeeds. Both were measured on the pinned SDK, so this scenario uses the
+#   smaller sitemap; the exact boundary is somewhere between those two sizes.
+#
+# What is **not** provable here: the app never leaves the system sync view on
+# the simulator. After the successful sync there is no `VIEW;category=sitemap`
+# and no sitemap poll for at least 60 s, because the request loop is suspended
+# when the sync starts and only `endSync()` resumes it. The zero-poll window
+# below therefore holds in that state; a green run must not be read as "the app
+# rendered the cached sitemap and chose not to poll" (#430, #446).
 
 name: wifi-mode
-description: Wi-Fi mode renders the cached sitemap and does not poll.
+description: A Wi-Fi start syncs the sitemap once and does not poll afterwards.
 tier: protocol
 suite: extended
 device: fenix7
@@ -17,7 +36,7 @@ mode: wifi
 fixture: fast-polling
 openhab:
   profile: stable
-  sitemap: garmin_e2e
+  sitemap: garmin_localisation
   items:
     E2E_Temperature: "18.5"
 language: eng
@@ -29,22 +48,50 @@ covers:
   - limits.caching
 manual_checks:
   - >-
-    Automatic startup sync when no cache exists, the manual update action, the
-    last-update timestamp, the Garmin sync views, a failed sync and the lower
-    -402 limit are not exercised.
+    Rendering from the cached sitemap, item states not being refreshed, the
+    manual update action, the last-update timestamp, the Garmin sync views, a
+    failed sync and the lower -402 limit are not exercised. The app stays in the
+    system sync view on the simulator (#446), so the no-poll window is asserted
+    in that state and says nothing about the cached-sitemap behaviour.
+
+settings:
+  sitemap_0: garmin_localisation
 
 steps:
   - action: launch
 
-  - action: wait
-    ms: 5000
+  - action: wait_for_event
+    description: The app switches from its BLE start to Wi-Fi.
+    event: CONNECTION
+    fields:
+      mode: WIFI
+    timeout_ms: 60000
+
+  - action: wait_for_event
+    description: The startup sync fetches the sitemap once over the Wi-Fi sync.
+    event: SITEMAP
+    fields:
+      result: success
+    timeout_ms: 60000
 
   - action: screenshot
     name: wifi-mode
 
+  # Start the no-poll window here, so a paint-gate restart of the launch (which
+  # would add its own startup sync) is not counted as a poll.
+  - action: reset_shim
+
+  # fast-polling is 250 ms, so 5 s is at least 20 poll intervals.
+  - action: wait
+    ms: 5000
+
   - action: assert
-    description: No sitemap polls are made while in Wi-Fi mode.
+    description: No sitemap polls are made while the app is in Wi-Fi mode.
     shim_requests:
       method: GET
-      path_prefix: /rest/sitemaps/garmin_e2e
+      path_prefix: /rest/sitemaps/garmin_localisation
       max_count: 0
+
+  - action: assert
+    description: The Wi-Fi start never escalated to the full-screen error view.
+    never_error_view: true

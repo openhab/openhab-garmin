@@ -11,6 +11,12 @@
 # The ERRORVIEW existence is machine-asserted; the exact rendered text is
 # review-only because the SDK may report -400 or a null response depending on
 # the device and phone OS (see `CommunicationException`/`UnexpectedResponseException`).
+#
+# The `not-json` rule is installed without `times`, so it holds until the
+# scenario clears it with `reset_shim` after the assertion. With `times: 5` the
+# rule ran out while the screenshot was still being taken, the app recovered to
+# the sitemap and the final assertion saw `category=sitemap` instead of the
+# error view (measured at #446, six languages, every run).
 
 name: localisation-error-multiline
 description: A multi-line translated error detail renders in the full-screen error view.
@@ -46,7 +52,6 @@ shim:
       match:
         method: GET
         path_prefix: /rest/sitemaps/garmin_localisation
-      times: 5
       response:
         status: 200
         body: "this is not a JSON sitemap"
@@ -79,3 +84,6 @@ steps:
   - action: assert
     description: The full-screen error view is the current view.
     no_error_view: false
+
+  # The fault is held, so the scenario clears it explicitly.
+  - action: reset_shim

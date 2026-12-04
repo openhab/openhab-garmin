@@ -10,6 +10,14 @@
 #
 # The literal `ErrorOutOfMemory` text is therefore review-only; see
 # tests/docs/localisation.md for the manual procedure and the limitation.
+#
+# The `oversized` rule is installed without `times`, so it holds until the
+# scenario clears it with `reset_shim` after the assertion. A counted rule
+# (`times: 2`) runs out while the screenshot is still being taken: the app then
+# recovers to the sitemap and the final assertion sees `category=sitemap`
+# instead of the error view (measured at #446, six languages, every run). Same
+# rule as `regression/http-503-recovery`: a fault the assertion depends on must
+# be held by the scenario, not by a request count.
 
 name: localisation-error-memory-class
 description: The memory-class critical error renders in the language and is not truncated.
@@ -46,7 +54,6 @@ shim:
       match:
         method: GET
         path_prefix: /rest/sitemaps/garmin_localisation
-      times: 2
       response:
         status: 200
         body_size: 2097152
@@ -86,3 +93,6 @@ steps:
   - action: assert
     description: The full-screen error view is the current view.
     no_error_view: false
+
+  # The fault is held, so the scenario clears it explicitly.
+  - action: reset_shim

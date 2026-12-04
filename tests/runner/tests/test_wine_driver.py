@@ -13,7 +13,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -66,6 +66,7 @@ from e2e.sim.wine import (
     parse_window_geometry,
     parse_window_title,
     png_problem,
+    point_inside,
     read_device_display_name,
     read_device_keys,
     read_device_runtime_version,
@@ -79,6 +80,8 @@ from e2e.sim.wine import (
     update_ini,
     vk_to_keysym,
     window_point,
+    wine_60_push_hint,
+    wine_version,
     WineSimulatorDriver,
     xdotool_click_only_command,
     xdotool_focus_commands,
@@ -534,6 +537,188 @@ def test_press_measured_reports_the_effect_and_requests(
     assert "requests +2" in result.describe()
 
 
+def test_press_measured_counts_evidence_that_arrives_after_the_attempt_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Evidence received after both attempts gave up still belongs to the press.
+
+    The console is a pipe, so a line can be read late. Attribution is by receipt
+    time from the same buffer the diagnostics use, and the bounded late window
+    only widens the wait; it cannot disagree with what is already in the buffer.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    state = {"calls": 0}
+    lines = []
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        state["calls"] += 1
+
+    def timed():  # noqa: ANN202
+        # Only after the second attempt does the app's line show up, stamped as
+        # received now, which is after the press started.
+        if state["calls"] >= 2 and not lines:
+            lines.append(
+                (time.monotonic() + 0.001, "E2E:INPUT;button=select;view=HomepageMenu;depth=1")
+            )
+        return tuple(lines)
+
+    monkeypatch.setattr(driver, "press", press)
+    monkeypatch.setattr(driver, "timed_events", timed)
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=1, require="input")
+
+    assert result.strong, "late app evidence must count as delivery"
+    assert "INPUT" in result.effect
+
+
+def test_press_evidence_reads_the_same_buffer_the_diagnostics_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exact VM trace: two attempts, an INPUT/SELECT pair each, no pixels.
+
+    At `f7217d2` the step said "no app event" for both attempts while its own
+    diagnostics printed `INPUT x2, SELECT x2` from the same console. Evidence is
+    now attributed by receipt time from `timed_events()`, the buffer the
+    diagnostics read, so the two cannot disagree.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+
+    lines: List[Tuple[float, str]] = []
+
+    def timed():  # noqa: ANN202
+        return tuple(lines)
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        stamp = time.monotonic() + 0.001
+        lines.extend(
+            [
+                (stamp, "E2E:INPUT;button=select;view=HomepageMenu;depth=1"),
+                (stamp, "E2E:SELECT;kind=Switch;result=command;depth=1"),
+            ]
+        )
+
+    monkeypatch.setattr(driver, "timed_events", timed)
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+    monkeypatch.setattr(driver, "press", press)
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=1, require="input")
+
+    assert result.strong, "the app reported INPUT and SELECT; the step must agree"
+    assert "INPUT" in result.effect and "SELECT" in result.effect
+    assert "no app event" not in _driver_log(driver)
+    # One attempt was enough, so the evidence was not deferred to a retry.
+    assert len([line for line in result.attempts if line.startswith("attempt")]) == 1
+
+
+def test_press_evidence_ignores_events_from_before_the_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FOCUS from an earlier step must not make a silent press look delivered."""
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    lines = [
+        (0.0, "E2E:FOCUS;view=HomepageMenu;depth=1;index=0;kind=Switch;label=X;source=platform"),
+    ]
+    monkeypatch.setattr(driver, "timed_events", lambda: tuple(lines))
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(Button.ENTER, timeout_s=0.05, retries=0, require="input")
+
+    assert not result.strong, "an event from before the press is not its evidence"
+    assert "effect=none" in result.describe()
+
+
+def test_a_press_retry_asks_for_focus_before_sending_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The focus grant is a retry step, never a first-attempt step."""
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(driver, "timed_events", lambda: ())
+    monkeypatch.setattr(driver, "events", lambda: ())
+    calls: List[int] = []
+    monkeypatch.setattr(
+        driver,
+        "_grant_focus_before_retry",
+        lambda button, attempt: calls.append(attempt) or "plain re-send",
+    )
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    driver.press_measured(Button.ENTER, timeout_s=0.01, retries=1, require="input")
+
+    assert calls == [2], "only the retry asks for focus"
+
+
+def test_a_failed_press_captures_the_x_state_for_each_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure must carry what X said, for both attempts.
+
+    "no app event" cannot say which window X routed the key to; the tree, focus
+    and pointer belong to the failure itself, not to a later probe.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(driver, "timed_events", lambda: ())
+    monkeypatch.setattr(driver, "events", lambda: ())
+    calls: List[tuple] = []
+    monkeypatch.setattr(
+        driver,
+        "_capture_press_x_state",
+        lambda button, attempt: calls.append((button.value, attempt)),
+    )
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    driver.press_measured(Button.ENTER, timeout_s=0.01, retries=1, require="input")
+
+    assert calls == [("ENTER", 1), ("ENTER", 2)], calls
+
+
 def test_press_measured_reports_no_effect_when_nothing_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -742,6 +927,7 @@ def test_launch_pages_down_then_selects_on_a_button_device(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
@@ -789,6 +975,7 @@ def test_launch_stops_when_the_app_opens(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
@@ -833,6 +1020,7 @@ def test_launch_taps_the_screen_on_a_touch_only_device(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - venu 2")
@@ -1079,6 +1267,18 @@ def test_the_language_index_is_written_for_a_mapped_code(
     )
     driver._language_index_map = None
     assert driver._language_ini_value("deu") == "7"
+    assert driver._language_ini_value("eng") == "0", (
+        "eng is written like any other code: the simulator's own default is "
+        "French on edge540 (measured at #446), so removing the key is not eng"
+    )
+
+
+def test_the_default_language_falls_back_to_removal_when_it_has_no_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = _driver(tmp_path)
+    monkeypatch.setattr("e2e.sim.wine.load_language_index", lambda: {"deu": 7})
+    driver._language_index_map = None
     assert driver._language_ini_value("eng") is None
 
 
@@ -1907,6 +2107,9 @@ def _ready_driver(
     driver._window = "42"
     driver._window_name = lambda window: title  # type: ignore[method-assign]
     driver._app_process = _IdleApp()  # type: ignore[assignment]
+    #: Readiness waits for the first ``E2E:SITEMAP``; these tests drive the trace
+    #: themselves, so the wait would only add its budget to every call.
+    driver.first_poll_timeout_s = 0.0
     settings = load_settings("default").with_overrides({"url_0": url})
     driver._settings = settings
     return driver
@@ -1920,6 +2123,7 @@ def test_wait_ready_confirms_the_device_from_the_title(tmp_path: Path) -> None:
     driver = _ready_driver(tmp_path, language="deu")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -1933,6 +2137,7 @@ def test_wait_ready_warns_when_the_title_never_names_the_device(
     driver = _ready_driver(tmp_path, language="deu", title="CIQ Simulator")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -1947,6 +2152,7 @@ def test_wait_ready_warns_on_a_different_device_title(tmp_path: Path) -> None:
     )
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=deu"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -1962,6 +2168,7 @@ def test_wait_ready_fails_when_the_provisioned_language_is_not_applied(
     driver = _ready_driver(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     with pytest.raises(DriverError) as error:
@@ -1979,6 +2186,7 @@ def test_wait_ready_records_a_probed_index_without_expecting_a_code(
     driver._expect_language = False
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=ita"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -1992,6 +2200,7 @@ def test_wait_ready_confirms_the_requested_language_when_it_matches(
     driver = _ready_driver(tmp_path, language="eng")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
     ]
     driver.wait_ready(5.0)
@@ -2025,14 +2234,130 @@ def test_wait_ready_rejects_the_config_error_view_when_a_url_was_seeded(
     assert ENV_SETTINGS_FILE in message
 
 
-def test_wait_ready_allows_a_deliberate_config_error_view(tmp_path: Path) -> None:
+def test_readiness_refuses_an_app_with_no_connection_mode(tmp_path: Path) -> None:
+    """Measured at `5ddfe24`: `mode(s)=['<none>']` passed readiness.
+
+    The scenario then failed 60 s later with "no request matching GET
+    /rest/sitemaps/...", which misdescribes the cause: an app with no connection
+    mode never requests the sitemap. This is the launch defect, named at launch.
+    """
+    driver = _ready_driver(tmp_path, language="eng")
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(5.0)
+
+    message = str(error.value)
+    assert "started with no connection mode" in message
+    assert "no E2E:CONNECTION event at all" in message
+    assert "requested 'ble'" in message
+    assert "no request matching" in message, "it names the misleading later failure"
+
+
+def test_readiness_allows_a_deliberate_config_error_view(tmp_path: Path) -> None:
     driver = _ready_driver(tmp_path, language="eng", url="")
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=2"),
     ]
     driver.wait_ready(5.0)
+
+
+def test_readiness_accepts_the_config_error_view_without_a_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documented state for an empty URL is `ERRORVIEW;id=UI:CONFIG`.
+
+    Nothing else is emitted for those scenarios (`localisation-error-config-url*`):
+    no CONNECTION and no SITEMAP. The measured trace is the glance view, then the
+    configuration ERRORVIEW, then the error VIEW. Readiness must accept it, and
+    must not wait for a poll that can never arrive.
+    """
+    driver = _ready_driver(tmp_path, language="eng", url="")
+    polled: list = []
+    monkeypatch.setattr(
+        driver, "_wait_for_first_poll", lambda *a, **k: polled.append(1)
+    )
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
+        (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
+        (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
+    ]
+
+    driver.wait_ready(5.0)
+
+    assert polled == [], "no connection means no poll to wait for"
+    log = _driver_log(driver)
+    assert "configuration error view" in log
+    assert "empty server URL" in log
+
+
+def test_readiness_waits_for_the_first_sitemap_attempt(tmp_path: Path) -> None:
+    """Measured at `70ca006`: five runs failed step 1 with "expected at least N
+    request(s) within 30 s" while serving 81-151 requests overall.
+
+    Readiness returned as soon as a view existed, so the scenario's first count began
+    before the app had polled at all. `E2E:SITEMAP` is emitted per attempt, so it is
+    the evidence that the app has already asked for its page.
+    """
+    driver = _ready_driver(tmp_path, language="eng")
+    driver.first_poll_timeout_s = 5.0
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+        (0.0, "E2E:SITEMAP;result=success;code=-;bytes=4200"),
+    ]
+
+    started = time.monotonic()
+    driver.wait_ready(5.0)
+
+    assert time.monotonic() - started < 5.0, "the poll is there; nothing to wait for"
+    assert "first poll: E2E:SITEMAP;result=success" in _driver_log(driver)
+
+
+def test_readiness_skips_the_first_poll_when_the_app_is_offline(
+    tmp_path: Path,
+) -> None:
+    """An offline app does not poll, so the wait would only burn its budget."""
+    driver = _ready_driver(tmp_path, language="eng")
+    driver._mode = "offline"
+    driver.first_poll_timeout_s = 30.0
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=OFFLINE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    started = time.monotonic()
+    driver.wait_ready(5.0)
+
+    assert time.monotonic() - started < 2.0, "offline must not wait for a poll"
+    assert "first poll: not applicable" in _driver_log(driver)
+
+
+def test_readiness_fails_when_no_sitemap_attempt_arrives(tmp_path: Path) -> None:
+    """The failure names the missing poll instead of a later "no request matching"."""
+    driver = _ready_driver(tmp_path, language="eng")
+    driver.first_poll_timeout_s = 0.3
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
+        (0.0, "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=2"),
+    ]
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(5.0)
+
+    message = str(error.value)
+    assert "no sitemap attempt" in message
+    assert "no request matching" in message, "say what it would have looked like later"
 
 
 # ---------------------------------------------------------------------------
@@ -2489,6 +2814,7 @@ def test_a_language_mismatch_still_launches_the_app_first(
     driver._definition = SimulatorDefinition(display=None, keys=())
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
@@ -2574,6 +2900,7 @@ def test_launch_waits_for_a_dwell_and_a_stable_screen(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     driver._app_started_at = time.monotonic() - 30.0
@@ -2706,6 +3033,7 @@ def test_launch_retries_until_the_app_responds(
     driver._definition = _definition(tmp_path)
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:CONNECTION;mode=BLE"),
         (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
     ]
     driver._app_started_at = time.monotonic()
@@ -2745,32 +3073,6 @@ def test_launch_retries_until_the_app_responds(
     assert "launch retry 3: variant=keyboard keydown/keyup" in log
     assert "opened the app" in log
     assert "nondeterministic rather than wrong" not in log
-
-
-def test_the_selection_probe_reports_a_moved_or_still_glance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """One page down either moves the glance selection or it does not."""
-    driver = _driver(tmp_path)
-    driver._started = True
-    driver._device = _device("fenix7")
-    driver._window = "42"
-    driver._definition = _definition(tmp_path)
-    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
-    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
-    monkeypatch.setattr(driver, "screenshot", lambda path: Path(path))
-    monkeypatch.setattr(
-        driver, "region_pixel_difference", lambda before, after, region: 4200
-    )
-    driver._run = FakeRun()  # type: ignore[method-assign]
-
-    driver._probe_selection(time.monotonic() + 5.0)
-
-    log = _driver_log(driver)
-    assert "selection probe at" in log
-    assert "changed the screen by 4200px" in log
-    assert "the glance selection moved" in log
-    assert "early signal only" in log
 
 
 def test_the_device_runtime_version_is_read_from_compiler_json(
@@ -2900,6 +3202,31 @@ def test_probe_menus_reports_the_popup_it_finds(
     assert "menu probe step" in log
 
 
+def test_wine_version_is_none_when_wine_is_absent() -> None:
+    assert wine_version("/nonexistent/wine") is None
+
+
+def test_point_inside_uses_the_window_rectangle() -> None:
+    geometry = {"x": 0, "y": 0, "width": 446, "height": 700}
+    assert point_inside(geometry, 2, 2)
+    assert point_inside(geometry, 445, 699)
+    assert not point_inside(geometry, 446, 2)
+    assert not point_inside(geometry, 2, 700)
+    assert not point_inside({}, 0, 0)
+
+
+def test_wine_6_is_diagnosed_as_a_push_failure() -> None:
+    """The measured 22.04 result must read as Wine's limit, not an app defect."""
+    hint = wine_60_push_hint("wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
+    assert "no console output" in hint
+    assert "device area stays black" in hint
+    assert "--driver native" in hint
+    assert "Do not read this as an app or PRG defect" in hint
+    # Any other Wine build reports nothing extra.
+    assert wine_60_push_hint("wine-9.0") == ""
+    assert wine_60_push_hint(None) == ""
+
+
 def test_probe_menus_reports_a_silent_menu_bar_without_raising(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2913,14 +3240,18 @@ def test_probe_menus_reports_a_silent_menu_bar_without_raising(
 
     assert report.opened is False
     assert report.steps, "every candidate point is recorded"
-    assert "does not take synthetic clicks on its menu bar" in report.verdict()
-    assert "restart-in-mode remains the documented capability" in report.verdict()
+    assert "inconclusive, not proof" in report.verdict()
+    assert "native driver" in report.verdict()
 
 
 def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the cache may go: SETTINGS and Settings are what the app initialises from."""
+    """Only the cache goes here: the store is deleted before the simulator starts.
+
+    ``GARMIN/Settings`` is device state and ``CIQ_LOG.YML`` is the crash
+    evidence; neither may be removed.
+    """
     driver = _driver(tmp_path)
     root = tmp_path / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN"
     data = root / "APPS/DATA"
@@ -2941,14 +3272,102 @@ def test_the_app_storage_clear_is_limited_to_the_sitemap_cache(
     assert len(removed) == 2, removed
     assert not data.exists() and not temp.exists()
     assert (settings / "OPENHAB-GARMIN-FENIX7.SET").is_file(), "property table survives"
-    assert settings.is_dir(), "APPS/SETTINGS survives"
+    assert settings.is_dir(), "APPS/SETTINGS survives clear_app_data()"
     assert device_settings.is_dir(), "device settings survive"
     assert (logs / "CIQ_LOG.YML").read_text(encoding="utf-8") == "keep me"
     log = _driver_log(driver)
     assert "cleared the app's sitemap cache" in log
-    assert "APPS/SETTINGS, GARMIN/Settings and\nLOGS untouched" in log or (
-        "APPS/SETTINGS, GARMIN/Settings and LOGS untouched" in log.replace("\n", " ")
+    assert "GARMIN/Settings and LOGS untouched" in log.replace("\n", " ")
+
+
+def test_the_property_store_is_deleted_with_no_simulator_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete is recorded and names itself, before the simulator starts."""
+    driver = _driver(tmp_path)
+    store = (
+        tmp_path
+        / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS"
     )
+    store.mkdir(parents=True)
+    (store / "OPENHAB-GARMIN-FENIX7.SET").write_text("table", encoding="utf-8")
+    monkeypatch.delenv(ENV_KEEP_APP_DATA, raising=False)
+
+    removed = driver.clear_persisted_store()
+
+    assert removed == [str(store)]
+    assert not store.exists()
+    assert "before the simulator started" in _driver_log(driver)
+
+
+def test_a_store_delete_under_a_running_simulator_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured at `75d548d`: the app dies in Properties.getValue if it is.
+
+    So the guard is structural: the delete can only run before the process
+    exists, which is what keeps a relaunch from deleting it.
+    """
+    driver = _driver(tmp_path)
+    store = (
+        tmp_path
+        / "prefix/drive_c/users/root/Temp/com.garmin.connectiq/GARMIN/APPS/SETTINGS"
+    )
+    store.mkdir(parents=True)
+    driver._simulator_process = object()  # type: ignore[assignment]
+    monkeypatch.delenv(ENV_KEEP_APP_DATA, raising=False)
+
+    with pytest.raises(DriverError) as error:
+        driver.clear_persisted_store()
+
+    message = str(error.value)
+    assert "before _start_simulator" in message
+    assert "Unexpected Type Error" in message
+    assert store.is_dir(), "the store must be left alone"
+
+
+def test_the_property_store_is_deleted_before_the_simulator_starts(
+    tmp_path: Path, tools: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordering is the fix: the store must be gone before the process exists.
+
+    With no simulator running the simulator recreates ``<APP>.SET`` from the
+    PRG's compiled properties at push; under a running one the app crashes.
+    """
+    driver = _driver(tmp_path)
+    prg = tmp_path / "app.prg"
+    prg.write_bytes(b"prg")
+    driver.prepare(prg)
+    order: List[tuple] = []
+    running = object()
+
+    monkeypatch.setattr(driver, "_ensure_display", lambda: None)
+    monkeypatch.setattr(driver, "_sweep_existing_simulator", lambda: None)
+    monkeypatch.setattr(driver, "_write_simulator_ini", lambda *args, **kwargs: None)
+    monkeypatch.setattr(driver, "_seed_settings", lambda settings: None)
+    monkeypatch.setattr(driver, "_launch_app", lambda device, **kwargs: None)
+
+    def start_simulator() -> None:
+        order.append(("simulator", driver._simulator_process))
+        driver._simulator_process = running
+
+    monkeypatch.setattr(driver, "_start_simulator", start_simulator)
+    monkeypatch.setattr(
+        driver,
+        "clear_persisted_store",
+        lambda: order.append(("store", driver._simulator_process)) or [],
+    )
+    monkeypatch.setattr(
+        driver,
+        "clear_app_data",
+        lambda: order.append(("cache", driver._simulator_process)) or [],
+    )
+
+    driver.start(_device(), load_settings("default"), "ble", "eng")
+
+    names = [name for name, _ in order]
+    assert names == ["store", "simulator", "cache"], names
+    assert order[0][1] is None, "the store must be deleted with no simulator running"
 
 
 def test_the_storage_clear_can_be_switched_off(
@@ -2976,6 +3395,13 @@ def test_a_relaunch_requires_a_fresh_sitemap_not_the_cache(
     driver._prg = tmp_path / "app.prg"
     monkeypatch.setattr(driver, "_stop_app", lambda: None)
     monkeypatch.setattr(driver, "clear_app_data", lambda: [])
+    monkeypatch.setattr(
+        driver,
+        "clear_persisted_store",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("a relaunch keeps the simulator; the store must survive")
+        ),
+    )
     monkeypatch.setattr(driver, "_launch_app", lambda device, **kwargs: None)
     monkeypatch.setattr(
         driver,
@@ -3000,11 +3426,21 @@ def test_key_override_option_sets_the_driver_environment(
     args = parser.parse_args(
         ["contract-test", "--key", "ENTER=Return", "--key", "menu=shift+F10"]
     )
-    monkeypatch.delenv(f"{ENV_KEY_PREFIX}ENTER", raising=False)
-    monkeypatch.delenv(f"{ENV_KEY_PREFIX}MENU", raising=False)
-    assert _apply_key_overrides(args) is None
-    assert os.environ[f"{ENV_KEY_PREFIX}ENTER"] == "Return"
-    assert os.environ[f"{ENV_KEY_PREFIX}MENU"] == "shift+F10"
+    names = (f"{ENV_KEY_PREFIX}ENTER", f"{ENV_KEY_PREFIX}MENU")
+    # `_apply_key_overrides` writes to os.environ, so the values must be put back
+    # explicitly: a leaked E2E_WINE_KEY_ENTER makes every later driver test take
+    # the keyboard path instead of the one it is testing.
+    saved = {name: os.environ.pop(name, None) for name in names}
+    try:
+        assert _apply_key_overrides(args) is None
+        assert os.environ[names[0]] == "Return"
+        assert os.environ[names[1]] == "shift+F10"
+    finally:
+        for name in names:
+            os.environ.pop(name, None)
+        for name, value in saved.items():
+            if value is not None:
+                os.environ[name] = value
 
 
 def test_key_override_option_rejects_bad_input() -> None:

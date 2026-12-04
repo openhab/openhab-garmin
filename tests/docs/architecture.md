@@ -5,7 +5,7 @@
 ```mermaid
 flowchart LR
     subgraph stack["Docker Compose (tests/compose)"]
-        runner["runner<br/>Ubuntu 24.04, Wine, Xvfb,<br/>xdotool, ImageMagick, Python 3"]
+        runner["runner<br/>Ubuntu 22.04, Wine + native GTK simulator,<br/>Xvfb, xdotool, ImageMagick, Python 3"]
         shim["shim<br/>proxy + fault injector<br/>records every request"]
         init["openhab-&lt;profile&gt;-init<br/>one-shot fixture staging"]
         stable["openhab-stable<br/>profile: stable (default)"]
@@ -159,6 +159,13 @@ that way, so a plain `ldd` marks a healthy image as broken — which is what the
 first guest build did. The rule lives in `runner/e2e/fontmanager.py` and is
 unit-tested against recorded `ldd` output, because the check itself only runs
 inside the Docker build.
+
+The same class of check covers AWT: `monkeyc` rasterises SVG drawables through
+Batik, which initialises AWT and loads `libawt_xawt.so`. On 22.04 that library is
+only in the non-headless JRE, so the image installs `default-jre` (not
+`-headless`) and the build asserts the file exists with its X dependencies
+resolved. Without it, a resource compile fails with `UnsatisfiedLinkError` long
+after the image looked healthy.
 
 ## Request flow
 

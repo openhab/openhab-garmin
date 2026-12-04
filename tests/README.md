@@ -32,7 +32,8 @@ This directory is the foundation tracked by
 | Device matrix covering all 17 build variants from `monkey.jungle` and `manifest.xml` | approved in [#366](https://github.com/openhab/openhab-garmin/issues/366); enforced by `runner/tests/test_variants.py` |
 | Protocol-tier scenarios (shim trace + `E2E:` trace events) | ready; need the debug trace build from [#364](https://github.com/openhab/openhab-garmin/issues/364) |
 | Connect IQ unit-test tier (`source/test`, run by `tests/unit/run`) | pilot: 18 tests over sitemap parsing, error classification and element parameters. Compiled by the existing device matrix (it already passes `--unit-test`); verified on the guest (18/18 PASS on fenix7, about two minutes). See [docs/unit-tests.md](docs/unit-tests.md). |
-| Wine simulator driver | implemented against the contract, with the compiled-properties model and the guest-measured start order; the proof is a driver run on the guest with `--prg` (see [docs/simulator-driver.md](docs/simulator-driver.md)). The app runs end to end there: from the glance, DOWN then SELECT opens it, the sitemap request is answered, the response parses and the homepage paints once the device font pack is present (see [docs/simulator-input.md](docs/simulator-input.md)) |
+| Wine simulator driver | **retired as the default and supported only on a 24.04 runner.** It needs Ubuntu 24.04, where the native driver cannot run (24.04 dropped `webkit2gtk-4.0`); this image is 22.04, so `--driver wine` here exits 2 by design, naming Wine 6.0.3 and the black device area. Kept selectable because the 24.04 host cannot run `native`, and its history is what the committed results before the migration were produced with. See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image). |
+| Native (GTK) simulator driver | **the CLI default, but not yet proven reliable.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Contract rows through `stop` and a golden have passed, and the full regression suite passed 8/8 once; repeated runs at the same head lose the first press or the launch about one run in three, and every harness-side mechanism is excluded (see the measured-reliability paragraph in [docs/simulator-driver.md](docs/simulator-driver.md#measured-reliability-read-this-before-trusting-a-green-run) and #446). A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run**; see the retry policy in the run instructions. |
 | Golden capture (drive-and-look) | `smoke/launch-and-poll` captures and compares a reviewed golden on the guest (`golden homepage: matches`), with the device font pack required at capture time and the expected view checked against the live trace. A golden detects drift on one simulator build; it does not prove the render is correct on a device. See [docs/scenarios.md](docs/scenarios.md) and [docs/visual-truth.md](docs/visual-truth.md). |
 | Wine feasibility spike | ready to run on an approved Linux host with Docker and the SDK (see [spike/README.md](spike/README.md), issue [#370](https://github.com/openhab/openhab-garmin/issues/370)) |
 | #140 scope coverage map | checked in as `config/scope.yaml` and `docs/coverage.md`; enforced by `python -m e2e coverage --check`. The glance entries are **not yet verified** (waived with a reason, not blocked by a defect) and E2E builds exclude the glance by default (`--with-glance` re-enables it). |
@@ -277,7 +278,9 @@ python -m e2e validate-compose        # no Docker needed
 
 cd ../compose
 docker compose up -d                  # init staging, openhab-stable, shim, runner
-docker compose ps                     # wait for the healthchecks
+docker compose ps                     # wait for the healthchecks; the runner's
+                                      # turns healthy only after the SDK copy and
+                                      # staging finish, so `exec` is safe then
 
 cd ../runner
 python -m e2e status                  # SDK, openHAB, shim, pins
@@ -294,6 +297,20 @@ with "does not look like a Connect IQ SDK".
 `e2e run` runs the same guard before every scenario, so a scenario can no longer
 reach an openHAB whose models were rejected; `setup` and `verify-fixtures` expose
 it for a manual check and for CI.
+
+**Recreating the runner or restarting the stack does not reload openHAB's
+models.** The `openhab-stable-init` one-shot stagers the fixtures into the conf
+volume, and openHAB only picks them up when it starts after that. After
+`docker compose up --force-recreate runner` or a restart of the stack, re-run the
+init and restart openHAB before running anything, or the run fails the fixture
+guard with `N sitemap(s)` missing, or with only the newest sitemap listed —
+which reads like a scenario or fixture bug:
+
+```bash
+docker compose up -d openhab-stable-init
+docker compose restart openhab-stable
+python -m e2e verify-fixtures       # green before any scenario
+```
 
 ### Switching openHAB profiles
 
@@ -444,7 +461,34 @@ run, so the results are not attributable to the app).
   naming the served version and the command that starts the wanted stack. Omit
   it to run whatever is up.
 - `--device <id>` overrides the scenario's device (see `config/devices.yaml`).
-- `--driver wine|null`; `--dry-run` implies `null`.
+- `--driver native|wine|null`; the default is **`native`**, and `--dry-run` implies
+  `null`. `native` is the only driver that can change the connection mode while
+  the app runs, but its input reliability is still open (first press or launch
+  lost about one run in three; see #446 and the measured-reliability paragraph in
+  the driver docs). `wine` needs an Ubuntu **24.04** runner,
+  because `native` needs 22.04 (24.04 dropped `webkit2gtk-4.0`) and the two cannot
+  share an image; on this 22.04 image `--driver wine` exits 2 by design, naming
+  Wine 6.0.3 and the black device area (see
+  [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image)).
+
+  **Goldens are per driver.** `fenix7/homepage.png` and
+  `fenix7/unsupported-widget-error.png` are **native captures, `446×607`**, taken on the
+  22.04 runner after the migration (the Wine-era pair was `409×600`). `edge1060/homepage.png`
+  is still a **Wine capture (`675×1024`)** and is not valid for native: re-capturing it
+  needs a native `edge1060` launch, which currently does not reach the app at all
+  (`smoke/launch-and-poll --device edge1060` ends without an `E2E:CONNECTION` event and
+  without a single request, 243 s), so that device's golden is a recorded gap rather than
+  a verified baseline. **Results recorded before the migration were produced by Wine**:
+  the coverage table summarises across both drivers and does not distinguish them
+  scenario by scenario, so a claim "covered" is backed by a run on whichever driver was
+  in use at the time.
+
+  **Menu flake, stated so nobody reads it as a broken test.** The native menu
+  accelerator either opens the menu on the first attempt or not at all in that run
+  (measured: 1 failing run in 4, with identical activation signals for `getactivewindow`,
+  `getwindowfocus` and `_NET_ACTIVE_WINDOW`). The policy is: **re-run once**, and if the
+  same scenario fails twice, report it with both `logs/driver.log` files — the second
+  failure is the useful one.
 - `--key BUTTON=KEYSYM` (repeatable) sends that X keysym for a button instead of
   the driver's default path, e.g. `--key ENTER=Return`.
 - `--update-goldens` writes new golden images instead of comparing; review the
@@ -547,6 +591,8 @@ scheduled in CI; only its pure logic is covered by
 | extended | `limits-over-limit` | ui | a sitemap above the simulator JSON limit shows the `S:-402` error view |
 | extended | `wifi-mode` | protocol | Wi-Fi mode renders the cached sitemap and does not poll |
 | extended | `offline-mode` | protocol | offline mode sends nothing |
+| extended | `connection-ble-wifi` | protocol | BLE → Wi-Fi → BLE mid-run, proven by new `E2E:CONNECTION` lines; no polling in Wi-Fi, resumed over BLE (`--driver native` only) |
+| extended | `connection-ble-offline` | protocol | BLE → offline → BLE mid-run, the cached sitemap survives, the offline command is refused (`SELECT;result=offline`, `TOAST;id=UI:03`) and sends nothing (`--driver native` only) |
 | extended | `localisation-sitemap` | ui | homepage, control labels and connection indicator in all six languages |
 | extended | `localisation-settings-menu` | ui | every settings entry, including the two-line Wi-Fi item, in all six languages |
 | extended | `localisation-glyphs` | ui | accented strings on normal screens, captured for glyph review |
@@ -759,13 +805,18 @@ digests:
 | --- | --- | --- |
 | stable | `openhab/openhab:5.2.5-debian` | current stable release, the default target |
 | dev | `openhab/openhab:5.3.0.M5-debian` | next milestone, opt-in; breaking changes appear here first |
-| runner base | `ubuntu:24.04` | Wine/Xvfb/xdotool packages the runner needs |
+| runner base | `ubuntu:22.04` | One image carries both drivers: Wine for the fallback and the GTK/WebKit stack for `--driver native` (24.04 dropped `webkit2gtk-4.0`). Moving the base also moved Wine from 24.04's 9.0 to 22.04's 6.0.3, a named risk in [docs/simulator-driver.md](docs/simulator-driver.md#the-native-driver-and-the-connection-transition); the image smoke-checks `wine --version` and the GTK/WebKit libraries at build time |
 | shim base | `python:3.12-slim-bookworm` | stdlib-only shim |
 
 `python -m e2e pin-images --write` copies those pins into `tests/compose/.env`
-(which is git-ignored because it also carries a machine-specific SDK path).
-`--check` fails when a pin is missing or has drifted from `config/openhab.version`,
-and `validate-compose --check-pins` combines both checks.
+(which is git-ignored because it also carries a machine-specific SDK path). It
+updates an existing `.env` in place, so the `CIQ_SDK_HOST_PATH`,
+`CIQ_FONTS_HOST_PATH` and `CIQ_DEVICES_HOST_PATH` values survive; only a missing
+file is created from `.env.example`, and that copy has those paths **empty**, so
+re-enter them or the next `docker compose up` fails with
+`monkeyc: Invalid device id specified`. `--check` fails when a pin is missing or
+has drifted from `config/openhab.version`, and `validate-compose --check-pins`
+combines both checks.
 
 To bump a version: change the tag _and_ digest in `config/openhab.version` (or run
 `pin-images --write --refresh` after editing the tag), record the resolution date
@@ -864,6 +915,10 @@ happened for this change.
 - The Wine driver: it needs Wine, the simulator and an X display, so only a run
   on the guest proves it. `contract-test --driver wine --prg <built.prg>` is
   that proof; see [docs/simulator-driver.md](docs/simulator-driver.md).
+- The native driver and the connection-mode transition: they need the Linux SDK
+  and a display, and were written without one. `contract-test --driver native`,
+  one scenario, one golden re-capture and the three `connection-*` scenarios are
+  the gate; see [docs/simulator-driver.md](docs/simulator-driver.md#the-native-driver-and-the-connection-transition).
 
 Run the first three before merging a change that touches `compose/`, `runner/Dockerfile`
 or the fixtures.
@@ -984,7 +1039,7 @@ manual counterpart to `tests/runner/tests/test_compose.py` and
 - [docs/coverage.md](docs/coverage.md) – generated #140 scope-to-scenario matrix with waivers and manual checks
 - [docs/localisation.md](docs/localisation.md) – language coverage, device choice and review-only assertions
 - [docs/sdk.md](docs/sdk.md) – SDK layout, version pinning, licence handling
-- [docs/simulator-driver.md](docs/simulator-driver.md) – driver contract and Wine plan
+- [docs/simulator-driver.md](docs/simulator-driver.md) – driver contract, the Wine and native drivers, the menu model and the mode-transition gate
 - [docs/visual-truth.md](docs/visual-truth.md) – what visual truth one Ubuntu VM can give: off-screen assertions, no-input captures, AI review and the rejected Windows host
 - [docs/unit-tests.md](docs/unit-tests.md) – Connect IQ unit tests: feasibility, tier split, limits and operator commands
 - [spike/README.md](spike/README.md) – the #370 Wine feasibility spike and its verdict

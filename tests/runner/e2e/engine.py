@@ -22,6 +22,7 @@ assertions are about.
 from __future__ import annotations
 
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,11 +39,20 @@ from .reporting import ERRORED, FAILED, PASSED, SKIPPED, ScenarioResult, StepRes
 from .scenarios import Scenario, Step
 from .settings import AppSettings, load_settings, scenario_settings
 from .shim import ShimClient, ShimError, ShimRequest
-from .sim import Button, DriverError, SimulatorDriver, create_driver
+from .sim import Button, CONNECTION_TRACE_MODES, DriverError, SimulatorDriver, create_driver
 from .sdk import SdkError, SdkLayout, require_fonts
 from .trace import EventMatch, TraceEvent, TraceLog, parse_lines
 
 Log = Callable[[str], None]
+
+#: How long a press waits for the view on screen to report ``E2E:FOCUS`` before
+#: the step fails. Measured at `c6f9fe1`: the platform reports ``E2E:VIEW`` for
+#: HomepageMenu before ``E2E:FOCUS``, and a press issued in between was consumed
+#: while the menu was still being built (`press ENTER ... no input from 2
+#: presses`, twice). A view that reports neither provenance of focus is a defect
+#: the step must name, not press past.
+FOCUS_GATE_TIMEOUT_S = 10.0
+FOCUS_GATE_INTERVAL_S = 0.1
 
 
 @dataclass
@@ -203,7 +213,7 @@ class ScenarioRunner:
             result.failures.append(f"{type(error).__name__}: {error}")
         except Exception as error:  # noqa: BLE001 - always produce a report
             result.status = ERRORED
-            result.failures.append(f"unexpected {type(error).__name__}: {error}")
+            result.failures.append(describe_unexpected(error))
         finally:
             if driver is not None:
                 try:
@@ -235,6 +245,7 @@ class ScenarioRunner:
     # -- preparation ------------------------------------------------------
     def _preflight(self) -> None:
         scenario = self.scenario
+        current_mode = scenario.mode
         for step in scenario.steps:
             if step.action == "press" and not self.device.supports_buttons:
                 raise ConfigError(
@@ -251,6 +262,17 @@ class ScenarioRunner:
                     f"{scenario.scenario_id}: step {step.index} scrolls the highlight "
                     f"but device {self.device.id} has input {self.device.input!r}"
                 )
+            if step.action == "connection":
+                target = step.get("mode")
+                if target == current_mode:
+                    raise ConfigError(
+                        f"{scenario.scenario_id}: step {step.index} switches to {target!r}, "
+                        f"but the app is already in that mode (the launch mode or an earlier "
+                        "connection step). The app emits E2E:CONNECTION only on a change, so "
+                        "no new event could prove this step; switch to a different mode in "
+                        "between."
+                    )
+                current_mode = target
 
     def _prepare_stack(self) -> AppSettings:
         scenario = self.scenario
@@ -371,6 +393,12 @@ class ScenarioRunner:
 
     # -- actions ----------------------------------------------------------
     def _do_launch(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
+        if self.scenario.shim_rules:
+            # The native driver restarts the simulator and app when its paint
+            # gate finds a stalled launch. That discards an app that may already
+            # have consumed a one-shot scenario rule (``times: N``), so the rules
+            # are re-applied for the fresh app.
+            context.driver.on_restart = lambda: self._reinstall_shim_rules(context)
         context.driver.start(
             context.device,
             context.settings,
@@ -378,14 +406,22 @@ class ScenarioRunner:
             language=self.scenario.language,
         )
         if step.get("wait_ready", True):
-            # A cold Wine prefix plus the first app start is not fast: the
-            # simulator window comes up quickly, but the app needs a settle
-            # (~50 s) before it accepts input, and the guest measured input
-            # delivery as nondeterministic, so the driver retries for up to
-            # ~3 minutes. 300 s matches the driver's own default and is still
-            # bounded by the scenario budget.
+            # Readiness waits for the app's launch sequence and its first poll.
+            # The native driver consumes the first-key-after-focus drop with a
+            # primer, so the sequence is deterministic on the VM; its paint gate
+            # restarts a simulator whose glance-to-app transition did not paint.
+            # 300 s matches the driver's own default and the scenario budget.
             context.driver.wait_ready(min(300.0, context.remaining()))
         return PASSED, f"device={context.device.id} mode={self.scenario.mode}", []
+
+    def _reinstall_shim_rules(self, context: "_Context") -> None:
+        """Re-apply the scenario's startup rules after a driver restart."""
+        installed = context.shim.install_script(self.scenario.shim_script)
+        self.log(
+            f"driver restart: re-installed {installed} scenario shim rule(s) "
+            "(a one-shot rule would otherwise have been consumed by the "
+            "discarded app)"
+        )
 
     def _do_stop(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         context.driver.stop()
@@ -500,13 +536,80 @@ class ScenarioRunner:
         )
         return "\n".join(lines)
 
+    def _wait_for_interactive(
+        self, context: "_Context", button: Button
+    ) -> Optional[TraceEvent]:
+        """Wait until the view on screen has reported focus, so a press can land.
+
+        ``wait_for_view`` returns on the ``E2E:VIEW`` line, and that line means
+        "the view was constructed", not that it is painted or takes input. The
+        platform reports the latter with ``E2E:FOCUS``; a press issued in between
+        is consumed while the menu is still being built (measured at `c6f9fe1`:
+        ``press ENTER x1: the app reported no input from 2 presses`` on two
+        consecutive attempts, with the FOCUS line arriving after both).
+
+        Both provenances are accepted: ``source=platform`` is the observation,
+        and ``source=baseline`` is the app's own documented fallback for a device
+        whose ``isFocused()`` is dormant. The harness must never invent one, so a
+        view that reports neither within the timeout fails the press instead of
+        pressing blind.
+
+        An error view has no menu to focus; a press there is the scenario's own
+        probe, so it is allowed and the log says so. A driver with no console
+        event stream (or ``--skip-events``) keeps its previous path unchanged.
+        """
+        if context.trace is None or getattr(context, "skip_events", False):
+            return None
+        if not getattr(context.driver, "supports_events", False):
+            return None
+        trace = context.trace
+        budget = (
+            context.remaining()
+            if callable(getattr(context, "remaining", None))
+            else FOCUS_GATE_TIMEOUT_S
+        )
+        timeout_s = min(FOCUS_GATE_TIMEOUT_S, budget)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            trace.poll()
+            view = trace.current_view_event()
+            if view is not None:
+                if view.get("category") == "error":
+                    self.log(
+                        f"press {button.value}: the current view is an error view, "
+                        "which has no menu to focus; pressing without a focus gate"
+                    )
+                    return None
+                focus = trace.current_focus_event(view.get("view"))
+                if focus is not None and focus.get("depth") == view.get("depth"):
+                    return focus
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(FOCUS_GATE_INTERVAL_S)
+        shown = view.describe() if view is not None else "no VIEW event at all"
+        raise AssertionFailure(
+            f"press {button.value}: the app has not reported E2E:FOCUS for the "
+            f"view on screen within {timeout_s:.1f}s, so the menu cannot be shown "
+            f"to accept input yet ({shown}).\n"
+            "  E2E:VIEW means the view was constructed; only a FOCUS event proves "
+            "the menu is interactive, and a press now would be consumed while the "
+            "menu is still being built.\n"
+            + self._focus_history(
+                context, view.get("view") if view is not None else None
+            )
+        )
+
     def _do_press(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         button = Button(step.get("button"))
         count = step.get("count", 1)
         expect = step.get("expect")
         if expect is None:
+            focus = self._wait_for_interactive(context, button)
             context.driver.press(button, count)
-            return PASSED, f"{button.value} x{count}", []
+            detail = f"{button.value} x{count}"
+            if focus is not None:
+                detail += f" after {focus.describe()}"
+            return PASSED, detail, []
         if context.dry_run:
             return SKIPPED, f"would require {expect!r} from {button.value} x{count}", []
         measured = getattr(context.driver, "press_measured", None)
@@ -519,6 +622,7 @@ class ScenarioRunner:
                 "scenario on the wine driver, or drop the expectation."
             )
         timeout_s = step.get("timeout_ms", 4000) / 1000.0
+        focus = self._wait_for_interactive(context, button)
         # A press that must not do anything is not re-issued: a repeat could only
         # add evidence the scenario does not want.
         result = measured(
@@ -530,14 +634,19 @@ class ScenarioRunner:
         )
         state = self._describe_app_state(context)
         if expect == "input" and not result.strong:
+            attempts = len(getattr(result, "attempts", ()) or ()) or int(count)
+            noun = "press" if attempts == 1 else "presses"
+            mechanism = getattr(result, "mechanism", "unknown")
             raise AssertionFailure(
-                f"press {button.value} x{count}: the app reported no input derived "
-                f"from the press: {result.describe()}\n"
+                f"press {button.value} x{count}: the app reported no input from "
+                f"{attempts} {noun} (mechanism={mechanism}): "
+                f"{result.describe()}\n"
                 "  A changed screen is not delivery: the app's own painting changes "
                 "it too, which is how an ENTER sent while the homepage was still "
                 "being built looked like a successful press. Only an "
                 "INPUT/SELECT/COMMAND/FOCUS event proves the app handled it.\n"
                 + state
+                + self._input_diagnostics(context)
             )
         if expect == "effect" and not result.effect:
             raise AssertionFailure(
@@ -546,13 +655,35 @@ class ScenarioRunner:
                 "  Nothing on screen changed from a settled baseline and the app "
                 "reported no event, so the press cannot be shown to have reached "
                 "the app.\n" + state
+                + self._input_diagnostics(context)
             )
         if expect == "none" and result.effect:
             raise AssertionFailure(
                 f"press {button.value} x{count} had an effect, but the scenario "
                 f"requires none: {result.describe()}"
             )
-        return PASSED, result.describe(), []
+        detail = result.describe()
+        if focus is not None:
+            detail += f" after {focus.describe()}"
+        return PASSED, detail, []
+
+    def _input_diagnostics(self, context: "_Context") -> str:
+        """What the driver can add when a press reached nothing.
+
+        A press that produced no event has two causes that look identical in the
+        trace: something is above the click point, or the app is not taking
+        input. The native driver answers the first from the X server (viewable
+        windows and focus) through ``input_diagnostics``; a driver without it
+        contributes nothing, so this stays optional.
+        """
+        getter = getattr(context.driver, "input_diagnostics", None)
+        if not callable(getter):
+            return ""
+        try:
+            text = getter()
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return "  input: diagnostics unavailable"
+        return f"\n{text}" if text else ""
 
     def _do_tap(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         count = step.get("count", 1)
@@ -755,6 +886,58 @@ class ScenarioRunner:
             lines.append("  elements seen: " + ", ".join(seen_elements))
         return "\n".join(lines)
 
+    def _do_connection(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
+        """Change the simulator's connection mode and require the app to prove it.
+
+        The step passes only on a **new** ``E2E:CONNECTION;mode=<target>`` line
+        emitted after the menu action. A menu click that returns success is not
+        evidence (#421), and the start-up line is not evidence either: the trace
+        is marked before the action and only events after that mark are
+        considered.
+        """
+        mode = step.get("mode")
+        trace_mode = CONNECTION_TRACE_MODES[mode]
+        if context.dry_run:
+            return SKIPPED, f"would switch the simulator to {mode}", []
+        if not context.driver.supports_connection_switch:
+            raise fixtures_module.ScenarioSkipped(
+                f"driver {context.driver.name!r} cannot change the connection mode "
+                "while the app runs. The simulator's menu is scripted only by the "
+                "native driver: under Wine its popups are drawn inside the window, "
+                "so there is no X-visible menu to drive. Run this scenario with "
+                "`--driver native`."
+            )
+        if context.trace is None:
+            raise AssertionFailure("internal error: trace log was not initialised")
+
+        context.trace.poll()
+        mark = len(context.trace.events)
+        evidence = context.driver.set_connection_mode(mode)
+        timeout_s = min(step.get("timeout_ms", 60_000) / 1000.0, context.remaining())
+        match = EventMatch(event="CONNECTION", fields={"mode": trace_mode})
+        deadline = time.monotonic() + timeout_s
+        while True:
+            context.trace.poll()
+            fresh = context.trace.events[mark:]
+            found = next((event for event in fresh if match.matches(event)), None)
+            if found is not None:
+                return PASSED, f"{found.describe()} after the menu action ({evidence})", []
+            if time.monotonic() >= deadline:
+                seen = [event.describe() for event in fresh if event.event == "CONNECTION"]
+                raise AssertionFailure(
+                    f"the simulated menu action for {mode!r} did not change the app's "
+                    f"connection mode: no new E2E:CONNECTION;mode={trace_mode} within "
+                    f"{timeout_s:.0f}s.\n"
+                    f"  driver: {evidence}\n"
+                    "  new CONNECTION events: "
+                    + (", ".join(seen) if seen else "<none>")
+                    + "\n"
+                    "  A menu action that cannot be shown to have taken effect fails "
+                    "the step; the start-up CONNECTION line is not evidence.\n"
+                    + context.trace.failure_report(match)
+                )
+            time.sleep(0.25)
+
     def _do_screenshot(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         name = step.get("name")
         path = context.workdir / f"{step.index:02d}-{name}.png"
@@ -905,6 +1088,7 @@ class ScenarioRunner:
                 )
                 + "\n"
                 + context.trace.failure_report(match)
+                + self._describe_app_state(context)
                 + self._activation_hint(context)
             )
         return PASSED, f"{found.describe()} at {found.received_at:.3f}", []
@@ -969,6 +1153,7 @@ class ScenarioRunner:
                 )
                 + "\n"
                 + context.trace.failure_report(match)
+                + self._describe_app_state(context)
                 + self._activation_hint(context)
             )
         return PASSED, found.describe(), []
@@ -1120,6 +1305,28 @@ class ScenarioRunner:
             if value:
                 parts.append(f"{key}={value}")
         return " ".join(parts) or "<any request>"
+
+
+def describe_unexpected(error: BaseException) -> str:
+    """A report for an exception the engine did not expect, with its origin.
+
+    A bare ``unexpected NameError`` says nothing about where, and the launch loop
+    turns an exception into ``errored`` with no verdict, so this line is often the
+    only place the origin of a harness bug survives. It cost two log reads to
+    localise an undefined name in the press path; the frame removes that.
+    """
+    frame = (
+        traceback.extract_tb(error.__traceback__)[-1]
+        if error.__traceback__
+        else None
+    )
+    if frame is None:
+        return f"unexpected {type(error).__name__}: {error}"
+    return (
+        f"unexpected {type(error).__name__}: {error}\n"
+        f"  at {frame.filename}:{frame.lineno} in {frame.name}\n"
+        f"  {frame.line or '<source unavailable>'}"
+    )
 
 
 def run_scenario(

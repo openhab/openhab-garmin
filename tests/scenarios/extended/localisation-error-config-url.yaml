@@ -25,6 +25,10 @@ suite: extended
 device: edge540
 mode: ble
 fixture: fast-polling
+# The app must reach the configuration error view before it connects. With the
+# `watch-app` manifest the simulator exits this app before it renders (measured
+# at #446), so this scenario builds the widget manifest instead.
+build_profile: without-glance
 openhab:
   profile: stable
   sitemap: garmin_localisation

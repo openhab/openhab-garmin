@@ -988,6 +988,11 @@ def pin_images(
     yet, or when ``refresh`` is set. ``resolver`` is injectable so tests can run
     without network access.
 
+    An existing ``.env`` is updated in place, so its machine-specific values (the
+    CIQ host paths) survive a ``--write``. ``.env.example`` is only the template
+    when there is no file yet; copying it over an operator's ``.env`` would blank
+    those paths and the next container start would fail to find the SDK.
+
     Returns the image variables that were written (or would be written).
     """
     from .config import OPENHAB_VERSION_FILE
@@ -1001,7 +1006,8 @@ def pin_images(
             digest = resolver(pin.repository, pin.tag)
         resolved[key] = f"{pin.tagged}@{digest}"
     if write:
-        _rewrite_env(ENV_EXAMPLE, resolved, env_path)
+        source = env_path if env_path.is_file() else ENV_EXAMPLE
+        _rewrite_env(source, resolved, env_path)
     return resolved
 
 

@@ -2,7 +2,12 @@
 #
 # PyYAML: scenario, device-matrix and compose documents.
 # pytest: the harness unit tests (scenarios, shim grammar, compose validation).
+# pyflakes: the static undefined-name check in tests/test_undefined_names.py. A
+# NameError in a failure message on the main input path survived 1036 passing
+# tests (`42ff821`: `ENV_KEY_PREFIX` in a press refusal), so the check is a test,
+# not a convention.
 # Nothing else is needed: openHAB, shim and Docker are reached over HTTP with
 # the standard library, and image comparison shells out to ImageMagick.
 PyYAML>=6.0,<7
 pytest>=8,<10
+pyflakes>=3,<5

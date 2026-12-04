@@ -2,7 +2,7 @@ name: openhab-garmin-e2e
 
 # E2E harness stack.
 #
-#   app (Wine simulator, inside `runner`)  ->  shim  ->  openHAB
+#   app (Connect IQ simulator, inside `runner`)  ->  shim  ->  openHAB
 #
 # openhab-stable and openhab-dev do not mount the fixtures themselves: a
 # one-shot openhab-<profile>-init service stages them into the conf volume and

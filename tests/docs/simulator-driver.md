@@ -21,8 +21,12 @@ measured way out of the glance page: page down ×2, then select (see "Opening th
 app: DOWN, then SELECT"). `wait_ready` calls it.
 
 Class attributes state what a driver can actually do: `supports_events` and
-`supports_screenshots`. A driver that cannot provide them must not pretend: the
-engine reports event and golden assertions as **skipped**, never passed.
+`supports_screenshots`, plus `supports_restart_in_mode`, `supports_menu_probe` and
+`supports_connection_switch` (the last is native-only; see "Runtime mode and
+night mode"). A driver that cannot provide them must not pretend: the engine
+reports event and golden assertions as **skipped**, never passed, and a
+connection step on a driver without the capability skips the scenario with the
+reason instead of claiming a transition.
 
 ### Running the contract test
 
@@ -36,6 +40,10 @@ engine reports event and golden assertions as **skipped**, never passed.
   `screenshot`, `events`) are reported `not-implemented` with that reason, and
   the command exits `2`. The placeholder PRG the contract writes is not a
   runnable app.
+- `--driver native --prg <built.prg>` is the same contract on
+  `linux/bin/simulator`. It is the gate before native becomes the default; see
+  "The native driver and the connection transition" for what it must prove, and
+  the `ldd` check that names libraries a custom base is missing.
 - The device comes from the PRG's name (`openhab-garmin-<device>.prg`, the
   build's pattern). A `--device` that names another device is **refused**, and
   an unrecognised PRG name needs an explicit `--device`: launching one device's
@@ -71,6 +79,101 @@ engine reports event and golden assertions as **skipped**, never passed.
   `--language` changes it. It starts in `mode=ble`; a plain-HTTP stack needs
   `--mode wifi`, because over BLE the platform requires HTTPS and the sitemap
   request is refused with `-1001` (see "`-1001` on a healthy 200").
+
+## The default driver is `native`
+
+Recorded in #428: the migration is decided and the code follows it, but the input
+reliability below is still open (#446).
+
+### Measured input reliability
+
+The native driver is the CLI default and its input path is now deterministic.
+Issue #446 measured three defects, all below the harness:
+
+1. **The first key after a focus change is dropped.** A simulator window that has
+   just gained focus ignores the **first** key event it receives, whatever the
+   mechanism. In a 16-run lab (two repeats of eight forms) `activate; Down;
+   Return` left the app on the glance while `activate; F13; Down; Return` opened
+   it; the drop survives a 3 s wait and a second activation does not re-arm it.
+   The driver consumes it with an unmapped `F13` tap before the first key after a
+   focus change (`_prime_key_delivery`). `F13` is unmapped in the Xvfb keymap;
+   `xdotool` sends it through a temporary keycode remap, and the server map is
+   restored (read back at failure: `F13=0`).
+
+1. **The launch sequence was one page-down too long.** Measured from the glance,
+   the sequence is `Down` then `Return`; `Down, Down, Return` lands on a
+   different carousel item and stays. The old count of two only worked because
+   defect 1 silently removed the first key. With the primer the count is the
+   measured one (`launch_downs = 1` for native; Wine keeps two, because it does
+   not prime). The launch opened on retry 1 in every run after this change; it
+   previously failed retry 1 every time and needed the tap retry.
+
+1. **The simulator sometimes never paints the app after the glance-to-app
+   transition.** In roughly one run in four the app reports `E2E:CONNECTION` and
+   a sitemap view, polls the sitemap, and emits `E2E:FOCUS`, but the display
+   stays on the glance: the post-launch screen matches the pre-launch glance at
+   749 px, against 4244-5890 px when the app paints. In that state no key reaches
+   the app and the simulator's own `alt+s` menu does not open. The driver
+   measured, at failure: X focus and `_NET_ACTIVE_WINDOW` are the simulator, no
+   key is down (`XQueryKeymap`), no keyboard grab is held (`XGrabKeyboard`
+   succeeds), the server keymap is unchanged, and a forced focus transition, a
+   window resize, a window move, a re-map and a window-manager restart all leave
+   the screen unchanged. Only a new simulator process paints.
+
+   So `wait_ready` runs a **paint gate**: it compares the post-launch screen with
+   the pre-launch glance and restarts the simulator and the app when the app was
+   not painted (`NATIVE_PAINT_GATE_ATTEMPTS = 6`). Only that state is retried: a
+   readiness error is surfaced immediately, because it is a result, not a stall.
+   `E2E_NATIVE_PAINT_GATE=0` disables the gate for measurement.
+
+   A scenario can deliberately compile an empty server URL
+   (`localisation-error-config-url*`). The app's documented state is then
+   `E2E:ERRORVIEW;id=UI:CONFIG` followed by the error view, with **no**
+   `CONNECTION` and **no** `SITEMAP`; readiness accepts that state and the
+   scenario asserts it. That startup state is only reachable with the widget
+   manifest, so those scenarios select `build_profile: without-glance`. The gate
+   does not restart an app that is on its error view: the view is shown directly,
+   not through the glance-to-app transition, and on edge540 it differs from the
+   glance by only ~1132 px.
+
+   Counts in a clean container (no concurrent runs): 8/8 runs of
+   `smoke/input-delivery-first-press` passed, every launch opened on retry 1 and
+   every first press on attempt 1, and the gate recovered 5 first-attempt stalls
+   (one run needed two restarts). The attempt budget covers a per-process stall,
+   not a machine that is stalled for every process at once; when that happens the
+   run fails with the message above and the `paint-gate-*.png` captures. Two
+   scenarios with a one-shot shim rule (`times: N`) failed until the engine
+   re-applied their rules after a restart; each then passed 2/2. The
+   `localisation-error-config-url*` rounds failed readiness before this change
+   and take about a minute each afterwards, with no restarts.
+
+| | `native` | `wine` |
+| --- | --- | --- |
+| status | **CLI default; the three #446 defects are measured and handled as above** | retired as the default; selectable on a 24.04 runner |
+| runner base | Ubuntu **22.04** (needs `webkit2gtk-4.0`, which 24.04 dropped) | Ubuntu **24.04** (where `native` cannot run) |
+| connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
+| on this image | works | `--driver wine` exits 2 by design |
+
+The two cannot share one image, so "which driver" is now a property of the runner as well
+as of the flag. On this 22.04 image an explicit `--driver wine` fails with the message
+quoted under "Driver status on the 22.04 image", which names Wine 6.0.3, the black device
+area and the 24.04 requirement.
+
+### Consequences that must be stated, not assumed
+
+- **Goldens are per driver.** The three committed images were captured under Wine and are
+  `409x600`; the native window is `446x607`. They are being re-captured on native and must
+  not be trusted until they are replaced. A golden is a whole-window capture, so a driver
+  change invalidates all of them even when the app renders identically.
+- **Results recorded before the migration were produced by Wine.** The coverage table
+  summarises scenarios across both drivers without distinguishing them per scenario, so
+  "covered" is backed by a run on whichever driver was in use at that head. Every claim in
+  the table that matters for a transition names its evidence in `config/scope.yaml`.
+- **The menu accelerator is flaky per run**, not per attempt: it opens on attempt 1 or
+  never opens in that run, with identical `getactivewindow`, `getwindowfocus` and
+  `_NET_ACTIVE_WINDOW` signals (1 failing run in 4). The run instructions carry the policy
+  - re-run once, and report the second failure with both driver logs - so a 25% failure
+  rate is not read as a broken test.
 
 ## How the Wine driver works
 
@@ -164,29 +267,36 @@ PIDs instead.
 | `E2E_WINE_STARTUP_TIMEOUT` | seconds to wait for the simulator window (default `120`); the app's first trace line is bounded by the caller (90 s by default) |
 | `E2E_WINE_SETTINGS_FILE` | escape hatch: write this application-properties file before launch; the default path writes nothing because properties come from the build |
 | `E2E_WINE_SCREEN_RECT` | `x,y,width,height` of the watch screen inside the window; pin it when taps miss |
+| `E2E_NATIVE_SCREEN_RECT` | `x,y,width,height` of the native device canvas; the native driver detects it at start and this is the pin when a build cannot be read |
 | `E2E_WINE_KEY_<BUTTON>` | X keysym for one button, e.g. `E2E_WINE_KEY_ENTER=Return`; `--key BUTTON=KEYSYM` is the CLI spelling |
 | `E2E_WINE_NIGHT_MODE` | `1` starts the simulator in night mode (`nightMode=1`); start-up only, so a change means a restart |
-| `E2E_WINE_KEEP_APP_DATA` | `1` keeps the app's cached sitemap and settings across launches, for debugging the cache; the default clears them before every launch |
+| `E2E_WINE_KEEP_APP_DATA` | `1` keeps the app's cached sitemap and persisted property store across launches, for debugging either; the default deletes them (the store before the simulator starts) |
 
 ## Per-method status
+
+The table describes the `wine` driver. `native` implements the same contract on
+`linux/bin/simulator` and reuses these X11/monkeydo primitives; it differs in the
+process it launches, the paths below `$HOME`, the lock sweep and the menu
+capability (see "What the native driver does"). Rows that differ are marked.
 
 | Method | Status | Notes |
 | --- | --- | --- |
 | `prepare` | implemented | Validates the external tools and copies the PRG. Runs before anything touches Wine. |
-| `start` | implemented | Display check, `simulator.ini`, simulator-window wait, property seeding and `monkeydo` launch. The device name is expected to appear only after the launch. |
-| `wait_ready` | implemented | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging, `output but no E2E: line` = wrong build). |
-| `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling click, key tap, keydown/keyup and mouse hold. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. |
+| `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
+| `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
+| `launch` | implemented, retries until the app responds | Page down, then select, with `windowfocus` before every key, an unmapped primer key after a focus change (native), a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Native sends **one** page-down (`launch_downs = 1`); Wine sends two because it does not prime and its window drops the first key. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
 | `stop` | implemented | Terminates the app and the simulator by PID; leaks nothing into the next scenario. |
-| `restart_in_mode` | implemented (Wine), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
-| `clear_app_data` / `relaunch_app` | implemented | Removes **only** the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `APPS/SETTINGS`, `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. |
-| `probe_menus` | implemented (Wine), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. |
-| mode (`ble`/`wifi`/`offline`) | partial, start-up only | The startup keys are written and reported; `restart_in_mode()` relaunches into another mode and says in the log that it proves start-up mode, not a mid-run transition. A transition needs the simulator menus, which are probed by `simulator-probe` and still waived (see "Runtime mode and night mode"). |
+| `restart_in_mode` | implemented (wine and native), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
+| `clear_app_data` / `relaunch_app` | implemented | Deletes the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. The persisted property store is deleted separately by `clear_persisted_store()`, before the simulator process starts and never on a relaunch (see "The store is deleted before the simulator starts"). |
+| `probe_menus` | implemented (wine and native), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. On native the popups are X windows, so a hit is conclusive rather than an in-window guess. |
+| `set_connection_mode` | implemented (native), **green but not reliable** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it, and `wine` raises because it cannot script the in-window menu. `connection-ble-wifi` passed twice at earlier heads and the transition is proven by trace, but the accelerator fails for a whole run at random (1 run in 4, identical activation signals), so the step is documented as a known flake with a re-run-once policy rather than called stable. |
+| mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
 | night mode | partial, start-up only | `nightMode` is an ini key: `E2E_WINE_NIGHT_MODE=1` (or a restart with `--night`) starts in night mode. The night theme changing mid-run is a menu action and stays waived. |
-| language (`eng`/`deu`/...) | implemented, per code | `eng` removes the `Language` key (simulator default); every other code writes the **numeric** index from `tests/config/simulator-languages.json` and the reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
+| language (`eng`/`deu`/...) | implemented, per code | Every code, **including `eng`**, writes the **numeric** index from `tests/config/simulator-languages.json`; `eng` is not special-cased to "remove the key" because the simulator's own default is not English on every device (edge540 starts in French, measured at #446). The reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
 | app properties | implemented, verified at build | Compiled into the PRG through a `settings.xml` resource override; `e2e build` asserts the defaults `monkeyc` emitted, and `wait_ready` rejects a `UI:CONFIG` error view. See below. |
 
 ## Application properties
@@ -233,13 +343,77 @@ file; the default path writes nothing.
 
 ### What the simulator does with settings (recorded, do not re-investigate)
 
-Measured on the guest with `strace`: at app start `simulator.exe` scans
+Measured on the guest with `strace` (the **Windows** simulator under Wine): at app
+start `simulator.exe` scans
 `C:\users\<user>\Temp\com.garmin.connectiq\GARMIN\APPS\SETTINGS\` and
 `...\GARMIN\Settings\`, then rewrites `OPENHAB-GARMIN-<DEVICE>.SET` (254 bytes)
 with a property **key table only** — no values. Dropping an
 `<app>-settings.json` into that directory is consumed and deleted at launch and
 no value reaches the `.SET`. The `.SET` binary format is undocumented, so the
 driver neither writes nor parses it.
+
+**The native build kept a value in that store, and that cost a suite run.** At
+`70ca006` the second scenario polled the **first** scenario's sitemap:
+
+```text
+critical-error-recovery
+  compiled properties: sitemap_0='garmin_e2e'
+  FAILED step 1 (wait_for_request): expected >=3 GET /rest/sitemaps/garmin_e2e; recorded:
+    #6875 GET /rest/sitemaps/garmin_commands -> 200, 8539B     <- the previous scenario's page
+```
+
+`post-command-hold`, which legitimately uses `garmin_commands`, passed; every
+failing request-wait was a scenario whose sitemap differed from the previous
+one's. A persisted value outranks the compiled default, and clearing
+`APPS/DATA`/`TEMP` does not touch it.
+
+**The rule now: `APPS/SETTINGS` is deleted before the simulator process
+starts.** #417 (PR #443) made a completely absent property store behave like an
+unset one, so the directory can simply be deleted; the simulator then recreates
+`OPENHAB-GARMIN-<DEVICE>.SET` from the PRG's compiled properties at push, which
+is the isolation we want.
+
+**Where the delete happens is load-bearing.** The simulator caches its settings
+state when it starts, so a delete under a running process leaves
+`Properties.getValue()` with a dangling table. Measured at `75d548d` on the
+22.04 native runner: `smoke/launch-and-poll`, which deleted the store between
+`_start_simulator()` and `_launch_app()`, died at step 0 with
+
+```text
+Error: Unexpected Type Error
+Details: Failed invoking <symbol>
+  - AppSettings.getString() at AppSettings.mc:159        <- Properties.getValue()
+  - AppSettings.initialize() at AppSettings.mc:92
+  - needsBasicAuth() / BaseRequest.initialize()
+Encountered an app crash.
+```
+
+There was no `E2E:CONNECTION` and the app exited 2. The same head, with the store
+deleted by hand and **no simulator process running**, starts normally:
+`ready: language=eng mode(s)=['BLE']`, steps 0-5 pass, and the simulator
+recreates `GARMIN/APPS/SETTINGS/OPENHAB-GARMIN-FENIX7.SET` from the PRG. A launch
+with the wipe disabled also passes steps 0-5, so a missing store at push time is
+tolerated. `clear_persisted_store()` therefore runs in `start()` before
+`_start_simulator()`, and a relaunch does not call it: the simulator process
+survives a relaunch.
+
+The menu route is gone. Three designs were measured while the app still crashed
+on an absent store, and none is kept: a `<APP>-settings.json` seed (consumed at
+app start, no effect on the persisted value), a menu clear (`Simulation ->
+Clear Persisted Content` opened on some simulator processes and not others, with
+the same head producing 4/8 and then 0/8 on consecutive runs), and
+restart-then-clear (it moved the failures instead of removing them). With the
+store deletable, none of that is needed; do not reintroduce a menu-driven clear.
+
+### The store is deleted before the simulator starts
+
+`start()` calls `clear_persisted_store()` before `_start_simulator()`, so the
+scenario begins from an unset store and the simulator recreates `<APP>.SET` from
+this scenario's compiled properties at push. `clear_app_data()` keeps clearing
+`GARMIN/APPS/DATA` and `TEMP` before each `monkeydo` launch; `relaunch_app()`
+clears the cache but never the store, because the simulator process keeps
+running. There is no menu step and no marker file. The menu route and the other
+designs were measured and removed; see "What the simulator does with settings".
 
 ## Scenario isolation: the app caches the sitemap
 
@@ -266,36 +440,53 @@ missing element:
 | expected `E2E:ERROR;kind=temporary`, saw `SITEMAP;result=unchanged;code=200` | the injected fault never reached the app |
 | expected `POST /rest/items/E2E_Toggle`, only GETs arrived | the toggle is not on the cached page |
 
-`start()` therefore calls `clear_app_data()` **before** every `monkeydo` launch,
-and the clear is deliberately narrow:
+`start()` therefore calls `clear_persisted_store()` **before the simulator
+process starts**, and `clear_app_data()` **before** every `monkeydo` launch. The
+clear is deliberately narrow:
 
-| Cleared | Why |
-| --- | --- |
-| `GARMIN/APPS/DATA` | the app's `Storage`, which holds `sitemapJson`/`sitemapLabel` |
-| `GARMIN/APPS/TEMP` | transient simulator state, when it exists |
+| Deleted | When | Why |
+| --- | --- | --- |
+| `GARMIN/APPS/SETTINGS` | before `_start_simulator()`; never on a relaunch | the app's persisted property table (`<APP>.SET`). Its values outrank the compiled defaults, and the simulator caches its settings at start-up, so deleting it under a running process crashes the app |
+| `GARMIN/APPS/DATA` | before every app launch | the app's `Storage`, which holds `sitemapJson`/`sitemapLabel` |
+| `GARMIN/APPS/TEMP` | before every app launch | transient simulator state, when it exists |
 
 | Kept | Why |
 | --- | --- |
-| `GARMIN/APPS/SETTINGS` | the app's property table (`<APP>.SET`); removing it kills the app during initialisation |
 | `GARMIN/Settings` | device settings (language, connection state) |
 | `GARMIN/APPS/LOGS` | `CIQ_LOG.YML` is the crash evidence |
 
-An earlier version cleared the settings directories too, and every scenario then
-failed with **zero requests**: `AppSettings.getString` does
-`Properties.getValue( name ) as String` and then `value.equals( "" )`, so a
-missing property store yields `null` and throws `Unexpected Type Error` at
-`AppSettings.mc:128`. The launch still "passed" because an error view counts as a
-non-glance view — a false green — and the failure surfaced later as "no requests
-recorded". Two guards now make that impossible to miss:
+The persisted property table is the fifth leak of this kind, after the sitemap
+cache, the build cache, the simulator's own popups and the PRG's compiled
+settings, and each one looked like an app bug at first. The rule is that no
+simulator-side state may carry from one scenario to the next, and that anything
+the driver cannot clear must be _measured_ per launch, not assumed. This store is
+cleared before the simulator starts, which is the only moment it can be.
 
-- the contract's **`app-data-reset`** case requires a `SITEMAP` result that is not
-  `unchanged` **and** that the app reached a non-error view; an `ERRORVIEW` fails
-  the case with the `APPS/SETTINGS` explanation;
-- `wait_for_request` appends the app's own state to its timeout message — the last
-  view, any `ERRORVIEW` id, simulator-log error classes and the console tail —
-  instead of only "no requests recorded".
+Deleting the settings directory used to break the app outright:
+`AppSettings.getString` did `Properties.getValue( name ) as String` and then
+`value.equals( "" )`, so a missing property store yielded `null` and threw
+`Unexpected Type Error` at `AppSettings.mc:128`; the launch still "passed"
+because an error view counts as a non-glance view - a false green - and the
+failure surfaced later as "no requests recorded". #417 fixed the null read, so an
+absent store behaves like an unset one. It is still not safe to delete while the
+simulator runs: at `75d548d` a delete between `_start_simulator()` and
+`_launch_app()` crashed the app in `Properties.getValue` (`Unexpected Type
+Error`, `AppSettings.mc:159`). The order is therefore part of the rule, and
+`clear_persisted_store()` refuses to run while a simulator process is alive. Two
+guards keep a launch that does not really start visible:
 
-`E2E_WINE_KEEP_APP_DATA=1` skips the clear, for debugging the cache itself.
+- the contract's **`app-data-reset`** case requires a `SITEMAP` result that is
+  not `unchanged` **and** that the app reached a non-error view; an `ERRORVIEW`
+  fails the case and points at the compiled settings and `UI:CONFIG`;
+- `wait_for_request`, `wait_for_view` and `wait_for_event` append the app's own
+  state to a timeout — the last view, the event counts, the last `SITEMAP`,
+  `COMMAND`, `ERROR`, `INPUT`, `SELECT` and `FOCUS` event, any `ERRORVIEW` id,
+  simulator-log error classes and the console tail — instead of only "no
+  requests recorded". Without it a wrong view and a crashed app read the same, and
+  a classification that escalated instead of toasting stays invisible.
+
+`E2E_WINE_KEEP_APP_DATA=1` skips the clear, for debugging the cache or the store
+itself.
 
 The isolation proof is a command, run with a single PRG twice back to back:
 
@@ -416,15 +607,20 @@ it came from writing `Language=deu`, which the simulator ignores because it want
 an index. `LANG`/`LC_ALL` on the Wine process make no difference either, and that
 part still holds.
 
-A mode change at runtime (the simulator's `Simulation` and `Connection` menus)
-is **not implemented**. The driver would have to script native Win32
-menus with `Alt+S`/`Alt+C` plus arrow keys and confirm the effect from
-`E2E:CONNECTION`; the spike under [`spike/`](../spike/README.md) exercises that
-path, and its verdict decides whether it is reliable enough for the driver.
-Until then a scenario that needs a mode gets it at startup, and the request-count
-assertions prove the app's behaviour. The guest also shows there is **no menu bar
-to drive**: `xwininfo -root -children` lists only the main window and 1x1 helper
-windows, and `Alt+F`/`Alt+S`/`Alt+M` open nothing.
+A mode change at runtime is now a driver capability, not a menu experiment. The
+`native` driver scripts the simulator's own menu (see "Runtime mode and night
+mode" below and [`sim/menus.py`](../runner/e2e/sim/menus.py)); the `wine` driver
+cannot, and a scenario that needs a transition is reported **skipped** under it
+with that reason, never passed. The two old claims in this file are retired:
+
+- "the simulator has no menu bar" — wrong. It has a real Win32 menu bar
+  (`File`, `Settings`, `Simulation`, `Data Fields`, `adb Connection`, `Help`).
+  What the guest did not see was an **X window** for its popups, because Wine
+  draws them inside the simulator window.
+- "`Alt+F`/`Alt+S` open nothing, so the menus are unreachable" — the
+  accelerators doing nothing is a property of Wine's key handling. Clicks work:
+  measured on the Windows build, clicking `Settings` opens the menu and hovering
+  `Connection Type` opens its submenu.
 
 Night mode, sleep mode and HTTPS requirements are also only available through
 those menus and are not scripted.
@@ -480,6 +676,12 @@ builds compile the `watch-app` profile. Three profiles exist:
 | `watch-app` (default) | Stubs the glance view **and** writes `<artifacts>/build/manifest-watch-app.xml` with `type="watch-app"`, pointing the generated jungle's `project.manifest` at it | The right app type for a direct launch, which the driver performs with DOWN then SELECT. The glance view is stubbed, so widget and glance modes are **not covered**. |
 | `without-glance` | Stubs the glance view, keeps the widget manifest | Compiles, and the widget still starts in glance mode. |
 | `with-glance` | Compiles the app's own glance view | Not yet measured. The `Invalid Font Specified` crash this profile used to hit was the empty device font pack, which the runner now stages; whether the real glance renders with the pack in place is the open question, not a known defect. |
+
+A scenario may name its own `build_profile`; the run's profile remains the default for
+every scenario that does not. The `localisation-error-config-url*` scenarios select
+`without-glance`: with the `watch-app` manifest the simulator exits the app before it
+renders the configuration error view (measured at #446), so their documented startup state
+is only reachable with the widget manifest.
 
 `watch-app` is the only valid plain-app type in `monkeybrains.jar`
 (`AppTypeManager`: `audio-content-provider-app`, `background`, `datafield`,
@@ -625,49 +827,109 @@ where the font failure lives.
 ## Runtime mode and night mode
 
 `mode` and `nightMode` are `simulator.ini` keys, so the harness can test that
-the app **starts** in BLE, Wi-Fi, Offline and night mode, and nothing else. A
-**mid-run transition** — the connection-mode indicator changing, the Wi-Fi-only
-sitemap update, the night theme — needs the simulator's own menus, because the
-app never re-reads the ini.
+the app **starts** in BLE, Wi-Fi, Offline and night mode. A **mid-run
+transition** — the connection-mode indicator changing, the Wi-Fi-only sitemap
+update, the night theme — needs the simulator's own menus, because the app never
+re-reads the ini.
 
-### The menu bar exists; the accelerators do not
+### The menu bar is real, and where its popups are drawn decides the driver
 
-Correction to an earlier note in this repository: the simulator **has** a menu
-bar. It is drawn _inside_ the window (`File`, `Settings`, `Simulation`,
-`Data Fields`, `adb Connection`, `Help`) — the first row of the committed golden
-is that text. The `alt+f`/`alt+s` experiments proved only that the keyboard
-accelerators do nothing; they did **not** prove the menus are unreachable. Treat
-the menus as **untested, not absent**.
+The simulator **has** a menu bar: `File`, `Settings`, `Simulation`,
+`Data Fields`, `adb Connection`, `Help`. Measured on 2026-11-28 against the SDK
+9.3.0 Windows build (the binary the guest runs under Wine), with the Win32 API:
+
+| Measurement | Result |
+| --- | --- |
+| `GetMenu(window)` | a real menu handle, not zero |
+| top-level labels | the six above, with mnemonics `&File`, `&Settings`, `Si&mulation`, … |
+| `Settings -> Connection Type` | `BLE`, `WiFi`, `LTE`; each a submenu of `Not Initialized`, `Not Connected`, `Connected` |
+| item command ids | BLE 6051-6053, WiFi 6054-6056, LTE 6057-6059 |
+| selecting an item | the menu's check state changes (`WM_COMMAND 6052` and `6192` tested) |
+| popup windows on Windows | a separate `#32768` window (the BLE submenu is 121x72) |
+| popup windows under Wine | **none**: Wine draws the popup inside the simulator window |
+
+That last row is the whole driver decision. The menu bar exists in both builds,
+but:
+
+- **Wine** gives X no window for the popup, so a driver cannot read its
+  geometry. It would have to find the labels and rows by pixel probing, and a
+  click that opens the right pixel region proves nothing about which item was
+  selected.
+- **Native GTK** menus are ordinary X windows, and the keyboard path (mnemonic,
+  arrows, `Return`) is the ordinary GTK menu interface. No coordinates are
+  involved, and the popup's appearance is observable with `xwininfo`.
+
+So the connection-mode capability belongs to the `native` driver. It is
+implemented as a pure key plan over the measured menu model
+(`sim/menus.py`: `connection_menu_selections`, `menu_key_plan`) and a driver
+method that only _issues_ the keys. The **effect** is proven by a new
+`E2E:CONNECTION;mode=...` line from the app — the scenario step fails without
+it, and the start-up line never counts.
+
+The key plan itself has **not** been executed against either build yet: the
+measurements above are the menu model (labels, order, ids, and that a selection
+takes effect), not the mnemonic/arrow sequence. The VM gate in "What the native
+driver does not prove yet" is what proves it, and a failure there names the keys
+and popup ids it saw so the plan can be corrected with evidence instead of a
+guess.
+
+The earlier "no menu bar" note was a misreading of "no X window for the menu".
+`WineSimulatorDriver.probe_menus()` remains diagnostic: it reports what each
+point did, and an empty report is now explicitly _inconclusive_ rather than
+proof that the menus are absent.
 
 ### What the harness provides now
 
-`python -m e2e simulator-probe --prg <built.prg>` runs the menu experiment and
-the mode restarts in one go, in **your own container** (a restart disturbs a
-running suite):
+Two drivers can select the connection state, and one can change it under the app:
+
+| Capability | `wine` | `native` |
+| --- | --- | --- |
+| start in BLE / Wi-Fi / offline (`simulator.ini`) | yes | yes |
+| relaunch in another start-up mode (`restart_in_mode`) | yes | yes |
+| `E2E:CONNECTION` asserted at start | yes | yes |
+| **push the app and run a scenario, on the 22.04 image** | **no: Wine 6.0.x cannot push the app (measured)** | yes (window and menu measured; contract re-run pending) |
+| change the mode **while the app runs** | no | yes (`set_connection_mode`) |
+| menu probe report | yes (diagnostic) | yes (and popups are X windows) |
+
+### Driver status on the 22.04 image
+
+The image moved to 22.04 so the native simulator can run at all, which also
+moved Wine from 9.0 to 6.0.3. Measured on the VM at `f70e7a7`, Wine 6.0.3
+starts the simulator and maps its window, `monkeydo` connects, and the app is
+never pushed: no console output, no `CIQ_LOG.YML`, and the captured device area
+stays 260x260 uniform black. Two runs, fresh and existing prefix, same result.
+
+- **Wine 6.0.3 on 22.04 is not a usable fallback.** No WineHQ repository was
+  added: the target is the native driver, and re-validating a corpus we intend
+  to retire is cost without a payoff. If native later fails the corpus for a
+  driver reason, WineHQ's `wine-stable` (pinned by version) is the revisit, with
+  that failure as the justification.
+- **`run` defaults to `native`, so this failure is only reachable on purpose.** An
+  explicit `--driver wine` checks `wine --version` and exits 2 with the measured
+  description - Wine 6.0.3, the black device area, and the 24.04 requirement - instead of
+  spending the readiness budget on a known failure. The driver also appends the same
+  diagnosis to the `app-ready` error when it detects 6.0.x, so a 24.04 runner that
+  upgrades Wine still reports precisely what happened.
+- **`native` is the CLI default, but not yet verified as reliable.** Its window
+  comes up when the simulator runs in place (446x700 for fenix7 on this build).
+  The first-input flake above is the open blocker (#446); do not read the default
+  as a recommendation.
+
+`python -m e2e simulator-probe --driver native --prg <built.prg>` runs the menu
+experiment and the mode restarts in one go, in **your own container** (a restart
+disturbs a running suite); `--driver wine` is still accepted. The transition
+scenarios are run with `--driver native`:
 
 ```bash
 # The run prints `built <path>` for every PRG it compiles; the path is
 # artifacts/build/<device>/<digest>/openhab-garmin-<device>.prg.
-python -m e2e simulator-probe --prg artifacts/build/fenix7/<digest>/openhab-garmin-fenix7.prg \
-    --modes wifi,offline --night
+python -m e2e run extended/connection-ble-wifi --driver native \
+    --prg artifacts/build/fenix7/<digest>/openhab-garmin-fenix7.prg
 ```
 
-It does three things and prints the evidence for each:
-
-1. **Menu sweep** (`driver.probe_menus`): clicks along the menu bar row every
-   24 px, and after each click looks for a **new X window** (`xwininfo -root
-   -children`) and for a screen change (`compare -metric AE`). Every candidate
-   point is logged with its delta and any new window ids, plus a screenshot per
-   step; `artifacts/simulator-probe/menus/` holds them.
-1. **Restart in each start-up mode** (`driver.restart_in_mode`): stops the app
-   and simulator, rewrites the ini with the new `BleState`/`WifiState` (and
-   `nightMode`), relaunches and waits until the app is ready; it prints the last
-   `CONNECTION`/`VIEW`/`SITEMAP` lines as evidence.
-1. `--skip-restart` runs only the menu sweep.
-
-`restart_in_mode` is honest about what it proves, in the log line
-`restarting in mode 'wifi' (was 'ble') … this proves start-up mode, not a
-mid-run transition`.
+Under `--driver wine` each `connection-*` scenario is reported **skipped** with
+the reason that the driver cannot script the menu; it is never reported passed.
+A dry run reports the switch as skipped too.
 
 ### The compiled PRG lives under a per-build directory
 
@@ -682,31 +944,33 @@ a new directory rather than under a name an earlier run could reuse.
 The run prints `built <path>` for every PRG it compiles, so the exact path to
 pass to `--prg` is in the log rather than assumed.
 
-### The experiments and what each would settle
+### The experiment results
 
-| # | Experiment | Run | If it works | If it does not |
-| --- | --- | --- | --- | --- |
-| 1 | click the menu bar | `simulator-probe --skip-restart` | a popup window id and geometry in the report; screenshot in `artifacts/…/menus/` | the report says which points were clicked and that nothing changed |
-| 2 | drive a transition | after 1 opens a popup: screenshot the popup, then click `Simulation → Connection → Wi-Fi` and back | `E2E:CONNECTION;mode=…` changes **mid-run**, converting the waived entries into covered ones | menus open but do not act, or the popup is in-window and not scriptable |
-| 3 | native Linux simulator | the official Linux `simulator` from the same SDK, `xdotool` + `xwininfo` | GTK menus are ordinary X windows, so the driver would gain the capability under the Linux driver | Wine-only limitation becomes a Linux-only limitation, and the docs must name the driver |
-| 4 | restart fallback | `simulator-probe --modes wifi,offline --night` | start-up mode and night mode are asserted and documented as **start-up** coverage | a startup mode that does not reach the app is a driver bug to fix |
+| # | Experiment | Outcome |
+| --- | --- | --- |
+| 1 | click the menu bar | menus open: a click on `Settings` opens it, hovering `Connection Type` opens its submenu. Under Wine the popup is in-window and invisible to X; on Windows it is a separate `#32768` window |
+| 2 | drive a transition | implemented for the `native` driver from the measured menu model: mnemonic + arrows + `Return`, proven by a new `E2E:CONNECTION`. Under Wine the item cannot be selected deterministically, so the capability is not claimed there |
+| 3 | native Linux simulator | GTK menus are X windows, which is why the capability is native-only. Run `python -m e2e contract-test --driver native --prg <prg>` on the VM to exercise it |
+| 4 | restart fallback | start-up mode and night mode stay available through `restart_in_mode`, documented as **start-up** coverage |
 
-Nothing in this repository has been re-classified by these experiments yet: the
-waivers for `communication.transitions`, `communication.transition-indicators`,
-`communication.transition-data`, `lifecycle.connection-return` and
-`sitemap.theme` stay in place until an experiment proves the capability. When one
-does, the waiver is replaced by a scenario **and** the coverage entry names the
-driver that can do it (`wine` or `linux`), because a capability that exists only
-on one of them is not a suite-wide claim.
+The coverage consequence is recorded in `tests/config/scope.yaml`:
+`communication.transitions` and `communication.transition-data` are now covered
+by the three `connection-*` scenarios, and those scenarios are the only claim.
+`communication.transition-indicators` stays waived: the rendered indicator and
+the settings-menu value have no trace field, so the scenarios capture them and
+list the review in `manual_checks`. `sitemap.theme` stays waived (night mode is
+still start-up only), and `lifecycle.connection-return` stays waived for the
+error-view/latency part after a long outage.
 
 ### Start-up mode is not a transition
 
 - "The app **starts** in Wi-Fi" is covered by `restart_in_mode` and by the
   existing `mode: wifi` scenarios. It exercises the start-up branch.
 - "The app **transitions** to Wi-Fi while running" exercises the connection-mode
-  indicator, the Wi-Fi sync path and the sitemap update after the switch. Only
-  the simulator menus can produce it, and it stays waived until one of the
-  experiments above succeeds.
+  indicator, the Wi-Fi sync path and the sitemap update after the switch. It is
+  covered by `extended/connection-*` on the `native` driver, whose `connection`
+  step requires a new `E2E:CONNECTION` line; the wine fallback skips those
+  scenarios rather than pretending to run them.
 
 ## Window size is per device
 
@@ -736,6 +1000,119 @@ the simulator window is 409x600, but fenix847mm declares display.location
 An `E2E_WINE_SCREEN_RECT` pin overrides the check (the operator's rectangle wins
 when the definition is wrong). The window position is re-read immediately before
 every click, because it changes between runs.
+
+## The launch uses the keyboard only
+
+Measured A/B on the same VM, minutes apart:
+
+| head | `regression/critical-error-recovery` |
+| --- | --- |
+| `635fb99` | **passed** 159.4 s, 49 requests |
+| `731e29c` | **failed** 255.7 s, 0 requests |
+
+`731e29c` fixed the click arithmetic (the press point was made relative twice), so the
+launch's mouse variants went from raising `xdotool` exit 1 to **actually pressing** - and
+every scenario then stayed on `GlanceSitemapView`.
+
+The mechanism is the `declared hit areas (hold)` variant: it presses `onMenu` at `1,244`,
+and a **held MENU on the glance** opens a menu, after which the following
+DOWN/DOWN/RETURN selects inside that menu instead of opening the app. Before the
+arithmetic fix that variant never landed, so the launch was silently carried by the
+keyboard path.
+
+So the native launch rotation is the two keyboard variants, `keyboard keydown/keyup` first;
+a touch-only device still launches with a tap, and scenario presses prefer the keyboard
+(see below).
+
+**And a fact worth recording**, because it invalidates older conclusions: the mouse press
+path was _silently unusable_ before `731e29c` - every click raised `xdotool` exit 1 - while
+the harness reported it as a variant that "produced no connection". Any conclusion drawn
+from a mouse press before that head was drawn from a click that never happened.
+
+### Keys are delivered; synthetic clicks at device coordinates are not
+
+Measured at `70ca006`, and it is a property of the build, not of a scenario:
+
+```text
+click target: window 2097164 (top level) at window (356,145); screen (735,387);
+  getmouselocation reports window 4194566 at (735,387)
+FAILED step 4 (press): press ENTER x1: the app reported no input derived from the press:
+  mechanism=mouse (simulator window 2097164 at (356,145), pointer verified)
+```
+
+The pointer was at exactly `+379+242 + (356,145) = (735,387)` - the arithmetic and the
+delivery were right, and the app ignored the click. At the same head, every launch attempt
+reached the app through `keydown/keyup` on `Down` and `Return`. So on the native build
+**keys are delivered and synthetic clicks at device coordinates are not**, and navigation
+uses the keyboard:
+
+| button | keysym | path |
+| --- | --- | --- |
+| `UP`, `DOWN` | `Up`, `Down` | keyboard |
+| `ENTER` | `Return` | keyboard |
+| `BACK` | `Escape` | keyboard |
+| `MENU`, `START` | none | declared hit area (click) |
+
+`MENU` and `START` stay on the hit area on purpose: their bindings (`ctrl+m`, `ctrl+s`) are
+the **simulator's own accelerators**, so sending them would open the simulator's menu
+instead of pressing the watch's button. A control with no keysym keeps the corrected click,
+and the click is measured like any other press - a click that the app ignores still fails
+the step.
+
+### The first key after a focus change is dropped (measured)
+
+A simulator window that has just gained focus ignores the **first** key event it receives.
+Measured in a 16-run lab at #446 (two repeats of eight forms, each on a fresh simulator
+and app):
+
+| form | outcome |
+| --- | --- |
+| `activate; Down; Return` | stays on the glance: the `Down` was dropped |
+| `activate; F13; Down; Return` | opens: `F13` consumed the drop |
+| `activate; Down; Down; Return` | opens: the drop removed one, so one page-down landed |
+| `activate; F13; Down; Down; Return` | stays: two page-downs is the wrong sequence |
+| `activate; F13; wait 3 s; Down; Return` | opens: the drop is not a timing race |
+| `activate; F13; Return` | stays: the primer itself opens nothing |
+
+The native driver consumes the drop with an unmapped `F13` tap before the first key after a
+focus change (`_prime_key_delivery`). `F13` is not in the Xvfb keymap, so `xdotool` sends it
+through a temporary keycode remap and restores the server map afterwards; the map was read
+back at failure to confirm it (`F13=0`).
+
+The drop is also why the launch used to send two page-downs: the first was always dropped,
+so two arrived as one. With the primer the launch sends the measured **one** page-down, so
+a press that does arrive is never a repetition of an earlier one.
+
+### The glance-to-app transition sometimes never paints (measured)
+
+In about one run in four the app opens - `E2E:CONNECTION`, a sitemap view, `E2E:FOCUS`, and
+a steady stream of sitemap polls - while the display stays on the glance. The post-launch
+screen then matches the pre-launch glance at **749 px**, against **4244-5890 px** when the
+app paints, and no key reaches the app: the simulator's own `alt+s` menu does not open
+either. At failure the driver measured X focus and `_NET_ACTIVE_WINDOW` on the simulator, no
+key down (`XQueryKeymap`), no keyboard grab (`XGrabKeyboard` succeeds), an unchanged server
+keymap, and no change from a forced focus transition, a resize, a window move, a re-map or a
+window-manager restart. Only a new simulator process paints.
+
+`wait_ready` therefore runs a paint gate: it compares the post-launch screen with the
+pre-launch glance (and rejects a blank window, which has 2 colours) and restarts the
+simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (6).
+Only the not-painted state is retried: a readiness error is surfaced immediately, and an
+app that is on its **error view** is not gated at all, because that view is shown directly
+rather than through the glance-to-app transition (edge540's configuration error view
+differs from the glance by only ~1132 px, so the pixel check would restart a correct run).
+`E2E_NATIVE_PAINT_GATE=0` disables it for measurement. A restart discards
+an app that may already have consumed a one-shot scenario rule (`times: N`), so the engine
+re-applies the scenario's startup shim rules through `driver.on_restart`.
+
+A run must not be diagnosed while another run is using the same container: a second
+simulator holds port 1234 and the app can connect to the wrong one, which looks exactly
+like this stall. The gate restarts the simulator, not the machine, so it covers a stall
+that is per process; a machine-wide stall fails the run with the captures attached.
+
+The two builds are not interchangeable here, so the keysym set lives per driver
+(`_proven_keysym`): the native driver widens it, Wine's keeps its two, and neither claims a
+keysym it has not seen work.
 
 ## Input
 
@@ -767,9 +1144,10 @@ declares each physical button as a rectangle with a behaviour, for example
 ```
 
 `press` maps the semantic button (`onSelect` → `ENTER`, `previousPage` → `UP`,
-`nextPage` → `DOWN`, `onBack` → `BACK`, `onMenu` → `MENU`) and **clicks the
-declared rectangle**, with `isHold` producing a press-and-hold (mouse down,
-`HOLD_MS`, mouse up).
+`nextPage` → `DOWN`, `onBack` → `BACK`, `onMenu` → `MENU`) and delivers it by the path the
+driver has proven: a keysym where one is proven ("Keys are delivered; synthetic clicks at
+device coordinates are not"), otherwise a **click of the declared rectangle**, with
+`isHold` producing a press-and-hold (mouse down, `HOLD_MS`, mouse up).
 
 The declared rectangles are already in the window's **client space**, so there
 is no window-size scaling. Measured on the guest: the client area is
@@ -975,7 +1353,10 @@ The answer is a loop, not a better single sequence:
 1. **Cycle the four delivery variants** — declared hit areas, keyboard taps,
    keydown/keyup held 50 ms, and a held mouse button — as cheap alternatives
    inside the loop, not as one-shot attempts. The variant does not appear to
-   matter; retrying the same one is what succeeded on the guest.
+   matter; retrying the same one is what succeeded on the guest. On native the
+   rotation is the two keyboard variants only (see "The launch uses the keyboard
+   only"): there the mouse variants did not merely fail, they disturbed the
+   glance.
 
 Each retry logs its index, elapsed time, variant, the `E2E:CONNECTION` state and
 the view, so the flakiness is data in the log:
@@ -1061,8 +1442,12 @@ a press cannot disagree about where the window is.
 build's window differs. A centred, aspect-preserving fit is only the last
 resort, for an SDK whose device definitions ship no `simulator.json`.
 
-Capturing the root window is never an option: on a display without a window
-manager it is a single colour and would silently satisfy a golden assertion.
+For Wine, capturing the root window is not an option: there the root capture was
+measured as a single colour, so it would silently satisfy a golden assertion. The
+native build is the opposite — `import -window <id>` returns one black colour and
+the root carries the content — which is why `native.screenshot()` captures the
+root and crops the window out, and refuses a single-colour result either way.
+Never trust either capture method without the colour count.
 
 ## Failure modes
 
@@ -1072,7 +1457,11 @@ is enough to act on it. The next step is **driver-specific**:
 driver overrides it with its prefix and the entrypoint's
 `link-devices`/`link-fonts` staging. Advice about a Wine prefix is nonsense on a
 driver that launches the simulator another way, so a driver overrides the hint
-instead of inheriting it. The rows below describe the Wine driver.
+instead of inheriting it. The rows below describe the Wine driver. A simulator
+that dies before its window is a **Wine/X state** failure, not an app failure,
+and it is what the native driver removes by construction: no prefix, no
+`wineserver`, and a lock sweep that runs before every start. It is recorded,
+not silently retried.
 
 | Message | Meaning | Next step |
 | --- | --- | --- |
@@ -1080,6 +1469,7 @@ instead of inheriting it. The rows below describe the Wine driver.
 | `a simulator was already running (window(s) …); stopped it` | a stray simulator was swept before start; the run continues | none, unless it repeats: check that nothing else starts a simulator |
 | `the simulator opened an error dialog` | the Wine prefix has no device definitions, or the simulator cannot start | `python -m e2e link-devices`, then check the prefix's `AppData/Roaming/Garmin/ConnectIQ/Devices` |
 | `simulator-window … no window titled 'CIQ Simulator' appeared` | the simulator process never produced a window | read `logs/simulator.log`; the device definitions are only one cause at this point |
+| `the simulator exited with code 3 before its window appeared` | observed on the guest in two runs (`localisation-settings-menu-fre` and one other). The app is not involved: the simulator process died before mapping a window, which points at a stale Wine/X state (prefix, `wineserver`, display) rather than the PRG. Not proven, and deliberately not retried automatically. | read `logs/simulator.log`; `wineserver -k`, then `xdpyinfo -display :99`; compare with a `--driver native` run, which has no Wine prefix and sweeps its own lock |
 | `device title … does not match` / `does not name a device` | **warning only**; the trace stream already proved the app is running | check `LastUsedDevice` in `simulator.ini` if results look wrong |
 | `monkeydo exited with code …` | wrong PRG or device name | read `logs/console.log` |
 | `app-ready … no console line` | the app started but produced no `E2E:` line | check the PRG is a debug build and the device wiring (`link-devices` is accurate here) |
@@ -1094,7 +1484,7 @@ instead of inheriting it. The rows below describe the Wine driver.
 | `press-sequence … produced no effect` | no press in the sequence had an effect **while the app was still on the glance**, so delivery has not been shown | read the three mechanisms; delivery on this guest is nondeterministic and the launch retries, so a single silent sequence is not conclusive. `--key DOWN=<keysym>` tries another binding. On an open app the case reports `skipped` instead |
 | `the pointer never reached the simulator window` | the click would have gone to the root window or another client, so it was refused | the window moved or is not mapped on this display; re-run, and confirm `xdotool getmouselocation` names the simulator window. This is the failure mode behind every "the mouse is silent" measurement |
 | `app-data-reset … did not request its sitemap` | the relaunch answered from the app's cached sitemap; the storage was not cleared | read the `cleared the app's sitemap cache` line for the paths actually removed, and check `E2E_WINE_KEEP_APP_DATA` is not set |
-| `app-data-reset … showed an error view` | the reset removed something the app initialises from: `AppSettings` throws on a missing property table | clear **only** `APPS/DATA` and `APPS/TEMP`; `APPS/SETTINGS` and `GARMIN/Settings` must survive. `Unexpected Type Error` at `AppSettings.mc:128` in `CIQ_LOG.YML` confirms it |
+| `app-data-reset … showed an error view` | the launch did not come up from its compiled settings after the cache was cleared | the reset deletes only `APPS/DATA` and `APPS/TEMP`, so the app's persisted values survive; an error view means it could not initialise, e.g. a build without #417 throwing in `Properties.getValue` (`Unexpected Type Error` at `AppSettings.mc:159` in `CIQ_LOG.YML`) |
 | `the app reported system language …` | the numeric index was written but the app reports another language, so the index is wrong or was ignored | run `python -m e2e language-scan --prg <prg> --write` and check `tests/config/simulator-languages.json` |
 | `language 'pol' has no measured simulator index` | the code is not in the measured map, so the run would be in another language | measure it with `language-scan --write`; until then the run is reported blocked |
 | `the app showed the configuration error view` | the PRG was built without the requested properties | rebuild with `e2e build --settings <fixture>`, or pass a PRG built that way |
@@ -1117,8 +1507,15 @@ The mounted SDK also ships a native build,
 same `monkeydo` push protocol, so it fits the existing driver shape. It was
 exercised end to end on 2026-11-26 in a disposable `ubuntu:22.04` container: it
 accepts input, loads the sitemap and **paints the text**, exactly as the Wine
-simulator does. Wine remains the driver because a second driver buys nothing
-today, not because the native build is unusable.
+simulator does.
+
+That earlier note said Wine would stay the driver because "a second driver buys
+nothing today". The menus ended that: under Wine the menu popups are drawn
+inside the window, while GTK menus are X windows, so the native build is the one
+that can change connection mode while the app runs. `native` is therefore the
+target driver, added as `--driver native`. `wine` remains the default until the
+native driver has passed the same corpus on the VM; every report and artifact
+directory names the driver, so a verdict is never ambiguous.
 
 ### Getting a window under Xvfb
 
@@ -1152,8 +1549,10 @@ Three things, and only these three, are needed to get a window:
 | `GTK_THEME=Adwaita`, `GDK_BACKEND=x11` | the theme and backend are explicit rather than inherited |
 | device definitions in `$HOME/.Garmin/ConnectIQ/Devices` | the Linux build reads the same location as `monkeyc`; `python -m e2e link-devices` already stages it |
 
-**No window manager is needed.** Xvfb alone maps a 446×700 window titled
-`CIQ Simulator - fēnix® 7 / quatix® 7 (5.2.0)`. `matchbox-window-manager` was
+**No window manager is needed.** Xvfb alone maps a **446×607** window titled
+`CIQ Simulator - fēnix® 7 / quatix® 7 (5.2.0)` (measured on the 22.04 runner;
+an earlier spike saw 446×700 on a different build, which is why the capture
+never assumes a geometry). `matchbox-window-manager` was
 tried and is actively unhelpful: it maximises the window to the display size,
 which destroys the `display.location` rectangle (fenix7: `x=77, y=146, 260×260`)
 that pixel checks crop to.
@@ -1217,20 +1616,817 @@ native driver would have to sweep the lock, not just the process.
 Native input deserves to be stated on its own: the older story — "input is
 impossible on Linux" — was really "input is impossible **through Wine** with a
 select-first sequence". XTEST against a native GTK window is ordinary X input and
-is now measured working. Wine stays the driver, but if it regresses further the
-native build is a viable fallback for the input path: `press`, `screenshot` and
-the `monkeydo` event stream all have working primitives here, behind the same
-`SimulatorDriver` interface.
+is now measured working. Wine is still the default driver, but the native build
+has the same primitives: `press`, `screenshot` and the `monkeydo` event stream,
+behind the same `SimulatorDriver` interface, plus the menu capability Wine
+lacks.
+
+### What the native driver does
+
+`e2e/sim/native.py` drives `linux/bin/simulator` directly. It reuses the Wine
+driver's X11, monkeydo and instrumentation code (both push the app with
+`monkeydo` and take input through `xdotool`) and overrides only what differs:
+
+| Concern | Native behaviour |
+| --- | --- |
+| executable | `linux/bin/simulator` (or `bin/simulator`), made executable **in place**; never copied, because its resources are resolved relative to it (a lone copy asserts in `InitFromImage`) |
+| `simulator.ini` | `$HOME/.Garmin/ConnectIQ/simulator.ini`, same flat keys as Wine (`BleState`, `WifiState`, `Language`, `UseHttpsRequirements`) |
+| device definitions | `$HOME/.Garmin/ConnectIQ/Devices` (staged by `python -m e2e link-devices`) |
+| fonts | `$HOME/.Garmin/ConnectIQ/Fonts` (staged by `python -m e2e link-fonts`) |
+| single-instance lock | `$HOME/Sim-root`; a stale or zombie PID is signalled and the file removed before a start |
+| process environment | `DISPLAY`, `XDG_DATA_DIRS`, `GTK_THEME=Adwaita`, `GDK_BACKEND=x11` |
+| app data cleared | the `GARMIN/APPS/DATA` and `TEMP` leaves are deleted before each app launch, and `GARMIN/APPS/SETTINGS` **before the simulator process starts**, below the **measured** root `$TMPDIR/com.garmin.connectiq` (on the VM: `/tmp/com.garmin.connectiq`) and below `$HOME/.Garmin/ConnectIQ` for a build that keeps them there; each path is logged. The store must go before the simulator exists: deleting it under a running process crashes the app in `Properties.getValue`. With no process running, the simulator recreates `<APP>.SET` from the PRG's compiled properties at push. `GARMIN/Settings` and `LOGS` are never **deleted**: the first is device state and the log is the crash evidence. The tree is the same shape as Wine's prefix tree, and `/tmp` survives a container restart (not a recreate) |
+| runtime log | `CIQ_LOG.YML` below the persistence root or `$HOME/.Garmin/ConnectIQ`, classified like the Wine one |
+| pointer guard | a native GTK top-level has no input child, so `xdotool getmouselocation` can report window 0 under a pointer that is inside it. For native the rectangle decides in that case; a point **outside** the window still fails, so the guard is not skipped and the blind-click pass it prevents cannot come back |
+| capture | `import -window <id>` returns **one black colour** for the native GTK window (measured: 1 colour against 203 in a root capture). `screenshot()` captures the root and crops the simulator window rectangle out of it, and refuses a single-colour result: a uniform capture cannot support a pixel verdict |
+| device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
+| launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app. The rotation is the two keyboard variants only — the mouse variants were removed at `70ca006` because a held MENU from them opens a menu over the glance (see "The launch uses the keyboard only") |
+| language | the ini is read back after writing: `eng` must have no `Language` key and a requested code must have its numeric index, or the start fails instead of running in a stale language |
+| connection mode | `set_connection_mode()`: the menu key plan from `sim/menus.py`, verified by the engine from `E2E:CONNECTION`. Each of the two selections is driven **and proven separately**: any viewable popup is closed first, `Settings` is opened and observed (accelerator tap, then Alt held, then a **mouse click on the label read out of the window capture** - see "The menu never opened" below), and the popup is closed and re-checked before the next selection. Nothing is sent into a menu that is not open — exhausting the retries fails the step naming the window list, the focus state, the active window, the window manager and the variants that were tried |
+
+The driver never claims that a menu action worked. It sends the keys, records
+the popup windows that appeared (X can see them natively) and returns that
+evidence; `_do_connection` in `e2e/engine.py` fails the step unless the app
+prints a new `E2E:CONNECTION;mode=<target>` after it.
+
+### The menu never opened, so the driver has two measured levers
+
+Measured at `4dad35c`, on a bare `Xvfb`: **neither accelerator opened
+anything**, in either transition scenario, in three attempts each.
+
+```text
+the menu did not open, attempt 1 (tap):  4 child window(s), 0 new (none), viewable new: none; retrying
+the menu did not open, attempt 2 (hold): 4 child window(s), 0 new (none), viewable new: none; retrying
+the menu did not open, attempt 3 (tap):  4 child window(s), 0 new (none), viewable new: none; retrying
+FAILED step 4 (connection): the simulator's menu did not open after 3 attempt(s), so no arrow was sent
+```
+
+The same sequences had opened menus minutes earlier (`bd3af54`: `connection-ble-offline`'s
+Wi-Fi leg opened seven viewable popups while `connection-ble-wifi` failed to open
+its own), so this is not a build difference - it is nondeterminism. Two levers
+address it, and they are tried in this order, each measured:
+
+1. **A window manager.** Without one, no window is ever _active_, and a GTK
+   accelerator has nothing to route to. The image installs `openbox` and
+   `wmctrl`; the entrypoint starts `openbox` on the display **before** staging,
+   with `<decor>no</decor>` so a titlebar cannot move the client window (the
+   canvas detection and the 446x700 goldens are anchored to the window as it is),
+   and waits for `wmctrl -m` to name it. A WM that never takes the root is a
+   warning, not a dead runner. The driver asks `wmctrl -m` once, uses
+   `xdotool windowactivate --sync` when a WM answers and `windowfocus` when none
+   does, and records the WM name and `_NET_ACTIVE_WINDOW` in every menu failure.
+   `matchbox` is not used: it is recorded as destroying the screen rectangle.
+
+**Measured at `2b6d76d`: none of that policy had ever been in force.** The
+entrypoint wrote `<position force="no</position>` (an unclosed element with an
+unescaped `<`), so openbox rejected the whole file:
+
+```text
+/tmp/e2e-openbox-rc.xml:16: parser error : Unescaped '<' not allowed in attributes values
+      <position force="no</position>
+```
+
+It ran on **defaults** and mapped an "Openbox Syntax Error" dialog that held
+`_NET_ACTIVE_WINDOW` and `getwindowfocus` for long stretches (measured: 40+ s at
+the start of one run, and again at the end of a failing one). A dialog that takes
+the active window at arbitrary moments is the intermittent first-press thief: the
+key is sent while it owns the window and reaches nothing. **Every native
+measurement before this fix ran under openbox's defaults, not the focus policy
+above** (`focusNew no`, `followMouse no`, `focusLast yes`, `underMouse no`,
+`raiseOnFocus no`, `decor no`). The element is closed, the entrypoint runs
+openbox with `--sync` and fails on a `parser error` line or a "Syntax Error"
+window instead of warning, and a unit test parses the generated rc as XML.
+
+1. **Click the `Settings` label.** A pointer clicks this window reliably (the
+   offline-command press is a verified click), so the third variant reads the
+   menu bar out of the window capture and clicks it: the top
+   `MENU_BAR_HEIGHT` rows are split into **ink runs**
+   ([`sim/menubar.py`](../runner/e2e/sim/menubar.py)), and the measured label
+   order (`File`, `Settings`, `Simulation`, `Data Fields`, `adb Connection`,
+   `Help`) picks the second. No OCR and no hard-coded offset: the point is a
+   function of the capture, so a build that draws its menu differently either
+   yields the right label or refuses. `E2E_NATIVE_SETTINGS_POINT=x,y` pins the
+   point and `E2E_NATIVE_MENU_BAR_HEIGHT=<rows>` pins the strip; both are logged.
+
+The rotation is `tap`, `hold`, `click`, and `MENU_OPEN_ATTEMPTS` retries stay in
+place whatever the primary mechanism becomes.
+
+**Measured at `a2d0523` on the VM: the window manager is the mechanism.**
+
+```text
+window manager on :99: Openbox (wmctrl exit 0)
+menu opened by tap on attempt 1: viewable window(s) [4205406]
+menu opened by tap on attempt 1: viewable window(s) [4205406]
+```
+
+Both legs of `connection-ble-offline` opened on the **first** tap attempt with
+openbox active, and that run reached the offline-command step with
+`E2E:CONNECTION;mode=OFFLINE` observed. The same scenario minutes earlier without
+a WM failed all three attempts with no new window. So `openbox` is a **requirement
+of this capability**, not a convenience, and the accelerator is reliable once a
+window is active. The click lever stays as a fallback and as the guard's
+diagnosis; it did not need to fire.
+
+If a window manager turns out to change the window geometry or position, the
+goldens are **not** the symptom: a golden is a crop of the window rectangle, so a
+window that merely _moves_ is position-independent and needs no re-capture. What a
+moved window breaks is the coordinate math (see "One coordinate frame for a
+press"), which is why the window origin is read fresh before every press. Re-capture
+the three goldens only if the window **size** changes.
+
+### The action baseline is frozen, and the strip test is relative
+
+Measured at `5ddfe24`: the clean step said `0 viewable` while the baseline handed to
+the retry loop held three windows, so attempt 1 read `3 viewable before, 0 newly
+viewable` and the menu the tap had opened was invisible for the rest of the action -
+the label read then found the strip inked (`1 label run [0-446]`), proving it had
+opened.
+
+Two rules follow, and both are now the code:
+
+- the baseline is **exactly** the set the log line names - the viewable popups after
+  cleaning, normally none - and it is frozen for the rest of the action. Anything
+  viewable outside it is the menu, so a popup arriving after the cleanup is success
+  rather than invisibility, and a leftover popup is closed at entry rather than
+  absorbed.
+- a **strip that changes** is evidence too. The GTK popup can be drawn into an
+  already-mapped window, in which case no new viewable id appears at all and the
+  strip is the only thing that changes. The comparison is **relative**: the strip is
+  sampled once for the action (every 4th pixel, ~791 samples) and a menu counts as
+  open only when at least 5% of the samples differ. An absolute test cannot work in
+  both directions - measured at `a094cc9`, a _closed_ bar reads
+  `1 run covering 446/446`, so "one long run" called the menu open before any key was
+  sent and the arrows went into the app, while `ble-wifi` passed once and failed once
+  with identical code. Only a change distinguishes a menu from a menu bar.
+
+`_menu_state` now names the baseline it used: `N child window(s), K viewable at
+action baseline [ids], V viewable now, D newly viewable ([ids])`.
+
+### The menu-bar reader ignores border rows
+
+Measured at `9edcbc2`, from the `menu-bar-strip.png` the guest returned (446x26, 205
+colours):
+
+| rows | content |
+| --- | --- |
+| 0-4 | a border: two colours, a darker line across all 446 columns |
+| 7 | glyphs, 31 colours |
+| 22-24 | the lower border, `(222,221,220)` / `(165,165,163)` |
+
+That is a genuine menu bar, and the reader still reported
+`1 label run(s) [0-446] -> Settings at not found`: it took the strip's most common colour
+as the background and counted the **border line** as ink, so every column was inked and
+the whole width merged into one run. The conclusion drawn from it ("a popup covers the
+bar") was wrong twice over - the sampled capture comparison said _unchanged_, which
+agreed with the measurement.
+
+A row whose ink covers at least 95% of the width is now treated as a border and dropped
+before the column runs are computed. A strip with no text rows left - which is what a
+popup over the bar looks like - yields no runs, and the reader says so, which is the
+correct answer for a bar with no labels to click.
+
+The test fixture is the measured **structure** (border rows, glyph row, six label spans),
+not the guest's PNG: that file lives on the VM and cannot be fetched from the workstation.
+When it can be copied into the tree, replace `tests/menu_bar_strip.py` with it - a reader
+test built from the artefact that actually failed is the cheapest kind.
+
+### The click target: explicit, but not the cause
+
+`E2E_NATIVE_CLICK_WINDOW` chooses which window a click is delivered to, and the default is
+`top`:
+
+| Value | Behaviour |
+| --- | --- |
+| `top` (default) | `xdotool mousemove --window <top level> <x> <y> click 1` |
+| `child` | the same through the measured content child |
+| `absolute` | the unnamed move: pointer moved, X delivers to whatever is under it |
+
+**This is not established as the fix, and these docs should not imply it is.** At
+`42d1076`, `top` passed twice (238.0 s, 248.6 s) while `child` failed three times, so
+`top` was made the default. At `4c20d37` that default failed `connection-ble-wifi` twice
+with the _same_ signature as `child`:
+
+```text
+menu bar strip: unchanged since the clean capture (784 samples) -> no menu over the bar
+attempt 1 (tap):  0 viewable at action baseline, 0 viewable now, 0 newly viewable
+menu bar (top 26 rows): 8 label run(s) ... -> Settings at (72, 13)   <- the reader works
+```
+
+Two runs against three is not a variable. What the evidence supports is a **per-run**
+condition: a run either opens the menu on attempt 1, or never opens it in three attempts
+with two input mechanisms (accelerator and label click). Random per-attempt flakiness
+would sometimes succeed on attempt 2 or 3; this never does. Activation is the cheapest
+candidate, so it is now measured with four signals on one line - `getactivewindow`,
+`getwindowfocus`, the simulator id and `_NET_ACTIVE_WINDOW` - before every attempt and
+after every activation:
+
+```text
+activation (before attempt 1 (tap)): getactivewindow 2097164, getwindowfocus '2097164', simulator 2097164, _NET_ACTIVE_WINDOW 0x200003
+```
+
+If those lines are identical in a passing and a failing run, activation is not the
+variable either, and the next step is a diff of the two logs rather than another
+hypothesis.
+
+### Which window receives input: two switches instead of a theory
+
+Measured at `bbe48c6`: nine launch retries, keyboard and mouse, correct coordinates in
+both frames (`window (21,336) -> screen (401,579)`, pointer reports `(401,579)`), the
+top level focused - and the view never left the glance, once. That is not a coordinate
+problem; it reads as the device not accepting input at all. Reverting the pointer and
+strip changes did not bring the launch back, so the remaining variable is **activation**,
+and two switches make it measurable rather than guessable:
+
+| Variable | Effect |
+| --- | --- |
+| `E2E_NATIVE_NO_WM=1` | behave as if there were no window manager: no `windowactivate`, `windowfocus` only, logged as such |
+| `E2E_NATIVE_ACTIVATE_CHILD=1` | `windowactivate` the simulator's **content child** instead of its top level |
+| `E2E_NATIVE_FOCUS_CLICK=1` | opt-in experiment: one button-1 click at the canvas centre before a press retry, recorded with any app event it produces. Only usable if `contract-test` shows the click is focus-only |
+
+The second exists because the window model is now known: the content child is
+`448x609 at +378+241` around the `446x607` top level (`825c33b`), and it is the window
+the pointer resolves to, so it is the plausible activation target. Each activation is
+logged as `activation target: window 4194566 (content child); active window now 0x…`,
+so one run says which window the WM made active.
+
+The same head is therefore measurable three ways without another code change: default,
+`E2E_NATIVE_NO_WM=1`, and `E2E_NATIVE_ACTIVATE_CHILD=1`.
+
+### The simulator's own children: content, panel and a 1x1 helper
+
+Measured at `825c33b`, with the geometry/class/name descriptions the driver now logs:
+
+```text
+simulator windows: 3 permanent viewable child(ren) [4194318, 4194412, 4194566] of 3 viewable
+  window 4194318:   1x1   at +-100+-100, class ?, name ?
+  window 4194412: 397x107 at +761+486,  class ?, name ?
+  window 4194566: 448x609 at +378+241,  class ?, name ?
+```
+
+The simulator top level is `446x607 at +380+243`, so `4194566` - two pixels larger on
+each side - is its **content child**: the window that receives the pointer and the
+clicks, exactly as `pointer reports window 4194566 at (736,388)` said. `4194412` is a
+`397x107` panel and `4194318` a `1x1` offscreen helper. All three are chrome or
+content, none is a popup.
+
+**Measured at `bee02ff`, the current build has no such content child:**
+
+```text
+tree: 0x400149 (448x609 openbox frame)
+        0x20000c "CIQ Simulator - fēnix® 7 ..." ("simulator" "Simulator") 446x607+1+1
+        + 55 more 1x1 children
+```
+
+The simulator toplevel `0x20000c` is the content window, and its only children are
+1x1 helpers (plus the openbox frame around the toplevel). `_input_child` therefore
+requires a child to be at least the canvas's size before it can be the content
+window, and otherwise returns the toplevel. A 1x1 helper that contains the canvas
+centre is not a content window, and treating it as one made the pointer guard true
+for the wrong reason.
+
+That settles two rules:
+
+- the permanent set is **"the windows that exist before the first menu"**, with no
+  further condition. A window that covers the canvas cannot be excluded from being
+  chrome, because the content child covers it _by design_: an attempt to treat
+  coverage as a discriminator classified the content window as a popup, closed it
+  before every press (`cleared 1 covering window(s)` five times per run) and broke the
+  launch outright;
+- `WM_CLASS` and `_NET_WM_NAME` come back **empty** for all three, so geometry is the
+  only descriptor this build offers. The descriptions are therefore logged for
+  information only - they are what made the window model diagnosable in one run, and
+  nothing acts on them.
+
+### One frame for the pointer, not just for the press
+
+Measured at `a094cc9`, twice with the same message:
+
+```text
+pointer parked at (2, 2) in window 2097164      <- parking works, window-relative
+FAILED step 11 (press): the pointer never reached the simulator window:
+  `xdotool getmouselocation` reports window 1293, which is the root window
+```
+
+Parking worked, so the window was mapped and on the display. The press move was the
+problem: the press point was being returned in **screen** coordinates while
+`_move_verified`/`_absolute` added the window origin again, so the pointer landed
+off the window. One frame now, end to end:
+
+- a declared hit area is a **window** point (`_press_point` returns it unchanged);
+- validation bounds it to the window (`0 <= x < width`); the canvas is not a
+  requirement, because a bezel button sits outside the screen by design;
+- `_move_verified` re-reads the geometry, calls `_prepare_press_frame` with it and
+  converts to the absolute point **once**, printing both sides:
+
+```text
+pointer target: window (356,145) -> screen (736,388) with the window at +380+243 446x607
+pointer reports window 2097164 at (736,388)
+```
+
+A disagreement is visible in two adjacent lines, and the failure message repeats the
+target and the reported location.
+
+### Readiness requires a connection mode
+
+Measured at `5ddfe24`: a launch reported `ready: language=eng mode(s)=['<none>']` and
+**passed** step 0, then failed 60 s later with `no request matching GET
+/rest/sitemaps/...`. An app that never establishes a connection mode never requests
+a sitemap, so that message describes the wrong cause.
+
+Readiness now fails when the scenario requested a mode that maps to `E2E:CONNECTION`
+names and no `CONNECTION` event appeared at all, and says so: which mode was
+requested, that there was no `CONNECTION` event, that the later "no request" would
+misdescribe it, and where to look (the simulator's `BleState`/`WifiState`, the menu
+state under `--driver native`, and the app's console log). The launch fixtures in
+`test_wine_driver.py` now model a real launch by including a `CONNECTION` line.
+
+### Readiness requires the first sitemap attempt
+
+Measured at `70ca006`: five native runs failed **step 1** with `expected at least N
+request(s) within 30 s`, while the same suite served `81`, `151`, `91` and `151`
+requests in the runs that got further. The app polls; it had simply not started when
+the scenario's first count began, because readiness returned as soon as a view
+existed.
+
+`wait_ready` now waits (up to `FIRST_POLL_TIMEOUT_S` = 30 s) for the first
+`E2E:SITEMAP` event before the scenario starts, so every later `wait_for_request`
+counts from a poll the app has already made. The event is emitted per attempt, so it
+means the app has already asked the server for its page. It is not a timing guess:
+either the poll happened, and is recorded with its result, or readiness fails naming
+the missing poll instead of letting a later `no request matching ...` misdescribe it.
+
+An app that reports `OFFLINE` does not poll, so the wait is skipped there and the log
+says why. `first_poll_timeout_s` is the budget; the driver unit tests set it to zero
+and drive the trace themselves.
+
+### Declared hit areas are in window pixels, not screen pixels
+
+Measured at `e03b878`: `ble-offline` reached the offline-command press and failed
+with
+
+```text
+the declared ENTER via onSelect at 356,145 44x69 maps to screen (757,513),
+which is inside the window but outside the canvas
+```
+
+`356` cannot be inside a 260-wide canvas at any offset, and the device definition
+already says why. `fenix7` declares its keys as
+
+```json
+{"behavior": "onSelect", "id": "enter", "location": {"x": 356, "y": 145, "width": 44, "height": 69}}
+{"behavior": "nextPage", "id": "down",  "location": {"x": 21,  "y": 336, "width": 44, "height": 69}}
+{"behavior": "onBack",   "id": "esc",   "location": {"x": 356, "y": 336, "width": 44, "height": 69}}
+```
+
+`x=1`, `x=21` and `x=356` in a window a little over 400 wide are the **bezel button
+columns**, and `ScreenRect` is documented as "the watch screen inside the simulator
+window, **in window pixels**". So `keys[].location` and `display.location` share the
+window's coordinate space, and a physical button legitimately sits **outside** the
+canvas: the screen is the region between the button columns.
+
+Wine never had to know this because its window sits at the origin, so window and
+screen coordinates coincide. On native the window is at `+380+243`, so:
+
+- `_press_point()` maps a declared hit area as **window origin + declared location**:
+  `onSelect` at `(356,145)` becomes `(736,388)`, with no scale and no canvas
+  involvement. `(757,513)` was the previous version's attempt to place the key space
+  onto the canvas: right idea for a tap, wrong space for a button;
+- validation bounds the press to the **window**, not the canvas. Requiring the
+  canvas was the defect that failed this press;
+- the space is logged once, so the mapping is auditable: `hit-area space: window
+  pixels`, then the arithmetic `screen = window origin + declared location`, the
+  translated point, and a note that a bezel button legitimately sits outside the
+  canvas.
+
+`tap(x, y)` is different and unchanged: its coordinates are device screen
+coordinates, so it maps through the measured canvas.
+
+### One predicate for both ends of a menu action
+
+Measured at `7078b94`: both scenarios got through the menu and the transition and
+then failed in the **exit** guard, naming the simulator's own windows:
+
+```text
+FAILED step 4 (connection): the menu this action opened is still viewable:
+  window(s) [4194318, 4194412, 4194566] after 3 Escape(s)
+FAILED step 4: window(s) [4194318, 4194412, 4194720] ...
+FAILED step 4: window(s) [4194318, 4194412, 4194874] ...
+```
+
+`4194318` and `4194412` are the ids the readiness snapshot recorded as permanent,
+so the exclusion applied at entry but not at exit: the exit check compared against
+a baseline that had already been filtered, and the filtered-out windows came back
+as "not in the baseline". The third id differs in every run (`4194566`, `4194720`,
+`4194874`), which rules out fixing this with an id list: one of the simulator's own
+children is recreated during the session, so **identity cannot distinguish it from a
+popup**.
+
+What distinguishes them is the baseline each action takes for itself. "Opened by
+this action" now means _viewable now and not in the viewable set recorded
+immediately before this action sent a key* - the same predicate at entry and at
+exit, which excludes the simulator's children, any recreated child and any leftover
+popup by construction. The startup snapshot remains only for the log and for the
+entry check when no action baseline exists yet. Both ends log symmetrically:
+
+```text
+menu baseline (before WiFi -> Connected): 16 child window(s), 3 popup(s) closed after 1 Escape(s)
+menu exit: 5 child window(s), 3 in baseline, 1 opened by this action [5000001], closed after 1 Escape(s)
+```
+
+so a failure now says at a glance whether it is a real leak or a baseline mistake -
+the distinction three rounds of this bug turned on.
+
+**And the retry loop must not lose a late popup.** Measured at `e03b878`: the action
+baseline was `0 viewable`, attempt 1 reported `3 viewable before, 0 newly viewable`,
+and the label read then found the whole strip inked - so the tap _had_ opened the
+menu, just not by the time that attempt's own check ran (a GTK popup is rasterised
+on llvmpipe). The `Escape` between attempts then destroyed the evidence, and attempt
+2 re-baselined on the popup. The loop therefore
+
+- takes the action baseline **once** and compares every attempt against it,
+- checks for an already-open menu **before** sending each attempt's key and credits
+  the previous attempt if one is there,
+- takes one final look after the poll before deciding, and only then resets with
+  `Escape`,
+- polls for `MENU_OPEN_TIMEOUT_S` (3 s) in 100 ms steps, and logs each attempt
+  against the action baseline: `attempt 1 (tap): 16 child window(s), 3 viewable at
+  action baseline, 6 viewable now, 0 newly viewable (none)`.
+
+### The leak guard must know the simulator's own windows
+
+Measured at `17d4fec`: the clean-state guard failed **step 0 of every scenario**.
+
+```text
+FAILED step 0 (launch): DriverError: a menu was already open at simulator start:
+  window(s) [4194318, 4194412, 4194566] are viewable after 3 Escape(s)
+```
+
+Those three ids are sequential and appear before the app is pushed: they are the
+GTK simulator's own auxiliary children, not popups, and `Escape` cannot close them
+because they are not menus. The driver therefore snapshots the **permanent**
+viewable children at readiness, before it has opened a menu, logs
+`simulator windows: 3 permanent viewable child(ren) [4194318, 4194412, 4194566]
+(excluded from the menu leak check)` once, and excludes them from every later
+check - so a real leak next to them is still caught.
+
+A guard that blocks every scenario is worse than the leak it was added for, and
+its test is built from the measured baseline (`4 child window(s), 3 viewable,
+sequential ids`), not from a synthetic empty one.
+
+### One frame for a press, including the launch sequence
+
+Measured at `17d4fec`, during the **launch** sequence:
+
+```text
+warning: launch retry 2 failed: the declared DOWN via nextPage at 21,336 44x69 maps to
+         screen (43,370), outside the window at +380+243 446x607
+```
+
+`(43,370)` is window-relative and plainly inside a 446x607 window, but the check
+compared it against the window's _screen_ rectangle. The launch sequence presses
+declared hit areas **before** `_detect_screen_rect` runs, so the mapper fell back
+to the device definition's own space: window coordinates. The previous revision
+compared absolute against size; this one compared relative against the screen
+rectangle - the same class of bug, the opposite direction.
+
+`_prepare_press_frame()` now guarantees the frame before the mapper is asked: with
+no canvas yet it derives a provisional one from `display.location` **plus the fresh
+window origin**, so the mapper always produces screen coordinates and the absolute
+click is right even under a WM that placed the window at `+380+243`. The validation
+then compares screen against the window's screen rectangle, and prints both frames
+derived once:
+
+```text
+press point: device (21,336) -> window (43,370) -> screen (423,613); window 446x607
+at +380+243, canvas 260x260 at +457+378 (+77+135 in the window)
+```
+
+The test uses exactly those numbers and requires the point to be **inside**.
+
+### A static undefined-name check, because one reached the main input path
+
+`42ff821` died at launch in every scenario with `unexpected NameError: name
+'ENV_KEY_PREFIX' is not defined` - a name used in a press-refusal message and never
+imported, reachable only when that message is built, which 1036 passing tests never
+did. `pyflakes` is now a pinned test dependency and
+`tests/test_undefined_names.py` fails on **undefined names only** (unused imports
+remain a style question the project has not made a rule). It immediately found two
+older ones, both fixed here: `RUNNABLE_LANGUAGES` in the `coverage --json` path
+(a latent `NameError` in a command the docs advertise) and a string annotation for
+`Scenario` in `settings.py`, which now has a `TYPE_CHECKING` import.
+
+### A NameError in a failure message is a launch-path bug
+
+Measured at `42ff821`: every native scenario died at launch with
+
+```text
+launch retry 2: variant=declared hit areas (hold); elapsed=75.6s
+unexpected NameError: name 'ENV_KEY_PREFIX' is not defined
+```
+
+The new frame code built its refusal message with a name it had not imported, and
+the **declared hit areas** variant of the launch sequence is the first path that
+reaches it - so mouse presses failed in every scenario, including
+`smoke/launch-and-poll`, while the keyboard variants passed. 1036 passing unit
+tests did not see it because no test drove `press(..., mechanism="mouse")` through
+the frame helpers: a `NameError` inside a message only fires when that message is
+built.
+
+Both halves are now covered: `press(ENTER, mechanism="mouse")` is exercised with
+`xdotool` mocked (the happy path issues the click) and the outside-the-window
+branch is asserted to build its message. The engine also reports the origin of an
+unexpected exception:
+
+```text
+unexpected NameError: name 'ENV_KEY_PREFIX' is not defined
+  at /work/tests/runner/e2e/sim/native.py:1557 in _validate_press_point
+  f"or {ENV_KEY_PREFIX}{key.button.value} with a keysym."
+```
+
+The engine's exception path is the only place a harness bug's origin survives when
+the launch loop turns it into `errored` with no verdict, so the frame is carried
+there deliberately.
+
+### A menu action only starts from a verified clean menu state
+
+Measured at `2e1e52e`: `connection-ble-offline` began with **three** popups left
+open by the scenario that ran before it, in the same simulator process.
+
+```text
+the menu did not open, attempt 1 (tap): 16 child window(s), 3 viewable before, 0 newly viewable (none), active window 0x40000c, window manager Openbox
+menu bar (top 26 row(s) of the 446x607 window): 1 label run(s) [0-446] -> Settings at not found
+```
+
+The baseline logic was right to refuse them as "newly viewable"; the _diagnosis_
+was wrong. Two things follow from the same cause: `alt+s` does nothing while a
+popup holds the keyboard grab, and the label read captures the popup instead of
+the menu bar, which is why the strip came back as `1 label run [0-446]` (fully
+inked). Nothing was wrong with the reader.
+
+So a menu action now **enters clean** rather than assuming it:
+
+1. Every viewable non-simulator window is closed at the start of each action,
+   with bounded `Escape` presses, re-checked by map state, and the baseline is
+   logged: `menu baseline (before WiFi -> Connected): 16 child window(s), 3
+   viewable, all closed after 1 Escape(s)`. A popup that survives fails the
+   action naming its ids, because a viewable popup covers the menu bar and takes
+   the grab.
+1. The same check runs at simulator start (`menu baseline (simulator start)`), so
+   a leak from an earlier run in the same display is caught at the beginning
+   rather than the middle of a scenario.
+1. A menu this action opened and left viewable fails **this** action
+   (`the menu this action opened is still viewable`), even if the app's mode
+   changed. Leaks are otherwise silent until they break a later scenario, which
+   is exactly what happened.
+1. The label read refuses outright when a popup is viewable, instead of reading
+   the popup's strip and reporting `Settings at not found`.
+
+**Clean simulator state** therefore means, and is what a scenario is entitled to
+assume: no viewable window besides the simulator's own, no stale `$HOME/Sim-root`
+lock, and cleared app state (`GARMIN/APPS/DATA`, `TEMP` and `APPS/SETTINGS`).
+This is the third instance of cross-scenario leakage in this project - after the
+sitemap cache (#402) and the shared build cache - so the state is verified at the
+start rather than trusted between scenarios.
+
+### One coordinate frame for a press
+
+Measured at `2e1e52e`, with openbox placing the window at `+380+243`:
+
+```text
+canvas agreed on round 2 of 4 at +77+135 in the 446x607 window
+window origin +380+243; canvas re-anchored from +77+135 to +457+378 (+77+135 in the window)
+```
+
+The canvas was stored in **screen** coordinates, the mapper correctly produced a
+screen point, and the bounds check compared that point against the window **size**,
+so a valid press was rejected as `(757,513) outside the 446x607 window`. The
+arithmetic was right; the frame was wrong.
+
+Now:
+
+- the canvas is kept **window-relative** (`_canvas_offset`) as well as on screen;
+- `_prepare_press_frame()` runs before **every** press with geometry read
+  _fresh_ (`xdotool getwindowgeometry`), re-anchors the canvas to the current
+  origin and logs it, so a window manager that places or re-places the window
+  cannot leave a stale offset behind;
+- `_validate_press_point()` compares in the same frame as the click (the window's
+  screen rectangle) and then requires the point to be inside the **canvas**,
+  saying which of the two it missed. A press is never rejected "because it was
+  compared to the wrong rectangle".
+
+Wine keeps its window-relative mapper, which is why this lives as two overridable
+hooks rather than in the shared press path.
+
+### The canvas rectangle is derived, not discovered once
+
+Measured at `a2d0523`, in one session: the detector returned `+78+139` (99.7%
+ink), `+78+136` (99.9%), `+78+91` (95.9%) and `+77+237` (97.1%) for the same
+screen. A 260x260 region of a mostly-dark watch face matches in several places,
+and **ink density cannot tell them apart** — a blank screen is nearly all ink, so
+a high fraction is a symptom, not a signal. Consequences: `connection-ble-wifi`
+failed at the menu (the click lever then read `1 label run [0-446]`, a strip that
+was entirely inked, i.e. the wrong crop), and `connection-ble-offline` failed at
+the press with
+
+```text
+the declared ENTER via onSelect at 356,145 44x69 maps to window (757,513),
+outside the 446x607 simulator window
+```
+
+The refusal was correct; the point was computed from a canvas that is not the
+device's screen. So the rectangle is now **derived from agreement**: the locator
+runs up to `CANVAS_DETECT_ROUNDS` times and the canvas is accepted only when two
+**consecutive** captures give the same offset. A build that never agrees is
+refused with every offset it saw and `E2E_NATIVE_SCREEN_RECT` named as the pin,
+instead of a plausible-looking rectangle that silently mis-maps every click. The
+press refusal now names the measured canvas and the log lines that report each
+round, so the coordinate in the message is read as a symptom of the canvas rather
+than as a device-definition problem.
+
+### A popup is open when it _becomes viewable_, not when it is new
+
+Measured at `a2d0523` with the WM active, `connection-ble-wifi`:
+
+```text
+the menu did not open, attempt 1 (tap): 16 child window(s), 0 new (none),
+                                        viewable new: none, active window 0x60000c, window manager Openbox
+```
+
+Sixteen child windows and nothing "new": the simulator **reuses** its popups, so a
+window that already existed before the action is exactly as open as a newly
+created one. The guard's baseline is therefore the set of windows that are
+**viewable now**, and "open" means "not viewable before, viewable now" — a map
+state transition on identity rather than an identity difference. The bug made the
+verdict depend on how many menus the session had already driven, which is why one
+scenario passed while the other failed minutes apart.
+
+### A menu action is only sent into a menu that is open
+
+Measured on the VM at `bd3af54`, on both transition scenarios: the `alt+s`
+accelerator that opens `Settings` **sometimes does nothing**, and the driver then
+sent `Down Down Down Right ...` into the app window and waited 120 s for a
+`E2E:CONNECTION` that had never been requested — a failure message that blamed
+the app's connection mode for a menu that never opened.
+
+```text
+connection menu: Settings -> Connection Type -> WiFi -> Connected <- alt+s …; popup window(s) none
+connection menu: Settings -> Connection Type -> BLE  -> Not Connected <- alt+s …; popup window(s) none
+FAILED step 4 (connection): no new E2E:CONNECTION;mode=WIFI within 120s
+```
+
+The same log also showed that the **second** selection of every pair reported
+`popup window(s) none` in every run, pass or fail: the return leg was never
+driven by the menu, and the scenarios passed that step only because the app
+reported the starting mode anyway.
+
+So each selection is now evidence-gated:
+
+1. Close any popup that is still **viewable** before starting (`Escape`, bounded,
+   re-checked by map state).
+1. Focus the window and send the accelerator, retrying up to
+   `MENU_OPEN_ATTEMPTS` times with the two measured variants — a single tap, and
+   `Alt` held around the letter — until a **new viewable** window appears within
+   `MENU_OPEN_TIMEOUT_S`.
+1. Send the arrows only once that has been observed, then close and re-check.
+1. Exhausting the retries raises `the simulator's menu did not open after 3
+   attempt(s), so no arrow was sent`, with each attempt's window list, the
+   viewable set and the reported X focus.
+
+Each selection is logged as `menu opened by <variant> on attempt <n>: viewable
+window(s) [...]`, so a run states for every leg whether the menu was actually
+driven. That distinction is what makes the coverage claim honest: at `bd3af54`
+only BLE → Wi-Fi is **proven** by a menu popup. Wi-Fi → BLE and offline → BLE
+are inferred from the app's mode report until a run logs an open for those
+selections.
+
+Without a window manager, GTK reaches the menu bar only when the simulator holds
+the X input focus, which is the likely cause of the intermittent accelerator. Two
+levers were considered and neither is adopted here, because neither was measured:
+a minimal window manager (`openbox`; `matchbox` is recorded as breaking the
+display rectangle) to make one window active, and `xdotool windowactivate`, which
+needs a window manager and is therefore unavailable. If the retries keep firing
+on the VM, measuring `openbox` is the next step — and the retries stay as the
+guard either way.
+
+### Input after the simulator's own menu
+
+Measured on the VM at `2b91ae0`: after the connection menu had been used, a press
+placed at the declared hit area (pointer verified, `settled=True`) produced **no
+pixel change and no app event**, twice, while the same press worked before the
+menu. That symptom has two causes, and the driver must not guess between them:
+
+1. **A menu window above the click point.** The button event goes to the popup
+   instead of the simulator. Every window that appeared during the menu action is
+   therefore checked for its **map state** (`xwininfo -id <id> -stats`), and only
+   `IsViewable` counts as open: a closed GTK popup stays a child of the root
+   until it is destroyed, so a root-child listing reports it long after it can no
+   longer take a click. That distinction matters — an earlier version of this
+   check judged by the listing and refused every run with the same seven popups
+   that a passing run had just recorded as normal. A viewable leftover is closed
+   with a bounded series of `Escape` presses and re-checked; one that survives
+   fails the step naming the ids and their map state.
+1. **The app not taking input** — a paused app answers nothing, and
+   `AppLifecycle.isActive()` gates its toasts the same way. This is _not_
+   pre-checked with a canary: a one-row menu legitimately produces no
+   `FOCUS`/`SELECT` on `DOWN`, which is exactly what the `garmin_offline` fixture
+   has, so a "DOWN must emit an event" gate would fail correct runs. The
+   scenario's own measured press answers it instead: `expect: input` fails on a
+   press that produced no app event, and the failure now appends the driver's
+   `input_diagnostics()` — every viewable window besides the simulator plus the
+   focused window — so the two causes are distinguishable from that one message.
+
+Focus is re-established after the menu, and a mismatch is recorded rather than
+failed, because `press()` re-focuses the window immediately before every key or
+click; failing on a transient mismatch would only add false negatives.
+
+On this build a plain XTEST **key tap** is not delivered to the window at all —
+only a held `keydown`/`keyup` reaches the app — so `native` sets
+`keyboard_hold = True` and every key it sends is held. Wine taps as before.
+
+### The native driver gate on the VM
+
+The driver is written and unit-tested on a workstation without Linux; the VM
+runs are the verdict. At `a11848e` the contract passed `interface`, `prepare`,
+`start`, `wait_ready`, **`app-entry`**, `screenshot`, `events` and `stop` — the
+app runs on native for the first time, in a 446x700 window. The remaining
+failures exposed five bugs, all fixed since:
+
+1. **The pointer guard was Wine-shaped.** It assumed the pointer resolves to a
+   window with a client pid, which is true for Wine's several windows per
+   process. A native GTK top-level is one window with no input child, so
+   `xdotool getmouselocation` reported window 0 under a pointer that was inside
+   it, and every mouse press and tap was refused. For `native` the guard now
+   falls back to the window rectangle when the reported window is 0 or the root
+   and the point is inside; a point outside still fails, so the blind click the
+   guard prevents cannot come back.
+1. **The app-data clear missed the cache.** The native simulator keeps its tree
+   at `$TMPDIR/com.garmin.connectiq` (on the VM `/tmp/com.garmin.connectiq`),
+   not below `$HOME`, so `APPS/DATA` was never cleared and a relaunched app kept
+   reporting `unchanged`. `_app_data_dirs` is now rooted at the measured
+   location (with `$HOME/.Garmin/ConnectIQ` still searched), and the log names
+   every path it removes.
+1. **Every native screenshot was pure black.** `import -window <id>` returns one
+   colour for the GTK window (measured: 1 colour against 203 in a root capture),
+   so every `screen=0px` effect and every golden compared a black rectangle.
+   `screenshot()` now captures the root and crops the window out, and refuses a
+   single-colour capture instead of passing it.
+1. **The declared device rectangle was wrong for native.** `display.location`
+   is art space; the canvas is elsewhere, so taps and hit areas were mapped to
+   window background. The canvas is now **measured** from the capture (the
+   screen-sized region with the most non-background pixels), its size is
+   asserted against the device's declared screen, and `E2E_NATIVE_SCREEN_RECT`
+   is the pin when the detector cannot read a build.
+1. **The launch only worked on its third variant.** Plain XTEST key taps did
+   nothing and only the keydown/keyup hold opened the app, so native tries the
+   hold first.
+1. **A stale `Language` could leak.** The ini is now read back after writing:
+   `eng` must have no `Language` key and a requested code must have its index,
+   or the start fails instead of running in a previous run's language.
+
+Remaining gate, in order:
+
+1. `contract-test --driver native`: `input-delivery`, `press-effect`,
+   `press-sequence`, `app-data-reset`, `tap` and the mouse `press[...]` cases
+   must pass. `press[START]`, `press[UP]` and `press[DOWN]` report
+   `effect=none` because the app is already on `HomepageMenu` and a one-page
+   menu does not move; that skip is honest and expected.
+1. One full scenario (`smoke/launch-and-poll`) and one golden capture at
+   446x700, then the other two goldens, to prove the pipeline end to end.
+1. The menu plan: `extended/connection-ble-wifi` must show a new
+   `E2E:CONNECTION;mode=WIFI` and later `mode=BLE`. If the mnemonic/arrow plan
+   does not activate the item, the popup check and the failure message name the
+   step, and Wine stays the driver for this capability with that evidence
+   recorded here.
+1. `extended/connection-ble-offline`: the offline command refusal and toast.
+
+The two `fenix7` goldens were **re-captured on the native build** (`446×607`) and
+independently reviewed against the live trace; they are the current baselines:
+
+- `tests/goldens/fenix7/homepage.png` — native capture
+- `tests/goldens/fenix7/unsupported-widget-error.png` — native capture
+
+The third is still a Wine capture and **not** a native baseline:
+
+- `tests/goldens/edge1060/homepage.png` — Wine, `675×1024`. Re-capturing it needs a
+  native `edge1060` launch, and that currently ends before the app is reached (no
+  `E2E:CONNECTION`, no request, 243 s), so the device is a recorded gap rather than
+  a verified capture.
+
+A golden is a **new baseline**, never an overwrite to make a run pass: say which
+driver produced it in the review notes, and compare rather than re-capture when a
+run fails for a behaviour reason.
 
 ### Two traps when driving either simulator
 
-- **The device screen is scaled inside the window.** The 260×260 device screen is
-  drawn at **309×309**: at `(53,147)` in a native 446×607 window and at
-  `(53,141)` in a 409×600 Wine window. `display.location` is therefore _not_ 1:1
-  with the window in this setup, and the position is not a simple centre fit —
-  which is exactly why a golden is the whole window and no rectangle is derived.
-  `E2E_WINE_SCREEN_RECT` still pins a rectangle for input mapping; it is not used
-  to cut a golden.
+- **The device canvas is not at `display.location`, and its scale differs per
+  build.** The #402 spike measured the 260×260 screen drawn at 309×309 at
+  `(53,147)` in a 446×607 native window; the current native build is also
+  446×607 and the declared rectangle lands on window background, so the canvas is
+  **measured** at every native start (see "The native driver does") and its size
+  must equal the device's declared screen. Wine maps `display.location` 1:1 in
+  its 409×600 window and `E2E_WINE_SCREEN_RECT` pins a different rectangle for
+  input; native uses `E2E_NATIVE_SCREEN_RECT` for the same purpose. A golden is
+  the whole window, so no rectangle is used to cut one.
 - **Under Wine the device window only exists after the push.** `simulator.exe`
   starts with just the 342×666 control window; the device window appears when
   `monkeydo` pushes the app. Searching for it before the push returns nothing,
@@ -1295,18 +2491,24 @@ Compose mounts the pack read-only at `/opt/ciq-fonts` from
 
 ### Verdict and cost
 
-Wine stays the driver and the default: a second driver would buy input, which
-already works, and a rasteriser that is pixel-identical to the one we already
-have. What did change is the **visual tier**: goldens can now be captured on the
-guest from either host, so "goldens must come from Windows" is retired.
+The native driver is written and opt-in (`--driver native`); it is not the
+default yet. Wine stays the default until the native driver has passed the
+contract and the same corpus on the VM, because a driver that has not launched
+an app is not evidence — and on this image Wine cannot launch one at all
+(measured, see "Driver status on the 22.04 image"). The image cost is now paid
+rather than deferred: the runner base moved to `ubuntu:22.04` so the native
+driver can run, and the move changed Wine from 9.0 to 6.0.3, which turned out to
+be unusable for the app push. Dropping Wine
+entirely would still remove the `i386` architecture and
+`wine/wine32:i386/wine64` — roughly the bulk of the 2.8 GB image — leaving the
+22.04 base, the GTK/WebKit packages and the same X tools. `monkeyc`, the unit
+tests, the fixtures and the compose pins are unaffected by that later step;
+only the `wine` driver would need a Wine image of its own.
 
-The native build remains the fallback for the input path if Wine regresses, and
-the path to dropping Wine entirely. If a `linux` driver is written, the image
-cost is concrete: base `ubuntu:22.04`, drop the `i386` architecture and
-`wine/wine32:i386/wine64` (roughly the bulk of the 2.8 GB runner image), and add
-the packages above. `monkeyc`, the unit tests, the fixtures and the compose pins
-are unaffected by the base change; only the `wine` driver would need a Wine image
-of its own.
+What did change for the visual tier: goldens can be captured from either host,
+so "goldens must come from Windows" is retired — but the three committed goldens
+were captured on Wine and must be re-captured on native and reviewed before a
+native run can claim them (see "The native driver gate on the VM").
 
 ## Stopping the simulator
 
@@ -1363,8 +2565,113 @@ index 7) and the input limitation below.
    The `wait_ready` window-fit check already refuses a window that cannot contain
    the declared rectangle.
 
+### The native driver and the connection transition
+
+**The window manager is required, and measured.** On the VM at `a2d0523`, with
+openbox active, both legs of `connection-ble-offline` opened on the first tap
+attempt (`menu opened by tap on attempt 1: viewable window(s) [4205406]`) and the
+transition was observed; minutes earlier without a WM the same scenario failed
+all three attempts with no new window. `connection-ble-wifi` then passed twice at
+`2e1e52e`, and both scenarios reached the menu and the transition at `7078b94`.
+The click lever exists as the fallback and was not needed. What remains open is the
+guard bookkeeping those runs exposed - reused popups, a moving canvas, leftover
+popups between scenarios, a mixed coordinate frame, and permanent windows mistaken
+for menus at both ends of an action - all fixed since, and the exit predicate is the
+last of them.
+
+These were written and unit-tested without a Linux host, so none of them has
+executed yet. They are the gate before `native` replaces `wine`, in this order:
+
+1. `python -m e2e contract-test --driver native --prg <prg>` — every case must
+   pass. `prepare` prints the executable it chose (a copy when the SDK mount is
+   not executable), the `Sim-root` sweep and the device definition.
+1. `python -m e2e run smoke/launch-and-poll --driver native` — launch, press and
+   screenshot on one scenario.
+1. Re-capture one golden (`fenix7/homepage.png`) on native with
+   `run smoke/launch-and-poll --driver native --update-goldens`, review it, and
+   repeat for the other two. The current files were captured on Wine; do not
+   overwrite them to make a run pass.
+1. `python -m e2e run extended/connection-ble-wifi --driver native`. The pass
+   condition is a **new** `E2E:CONNECTION;mode=WIFI` and later `mode=BLE`. If the
+   mnemonic/arrow plan does not open or activate the item, the step fails with
+   the keys and popup ids it saw; record that here and keep Wine for this
+   capability rather than weakening the assertion.
+1. `extended/connection-ble-offline`: watch for the offline
+   `SELECT;result=offline`, `ERROR;id=offline-command` and `TOAST;id=UI:03`
+   triple and for polling that resumes after the switch.
+1. `extended/connection-ble-offline`: the offline `SELECT;result=offline`,
+   `ERROR;id=offline-command` and `TOAST;id=UI:03` triple and the resumed
+   polling.
+
+`python -m e2e run --all --dry-run` covers the wiring of both without a
+simulator; it reports the switch as skipped, never passed.
+
+### Wi-Fi to offline is reachable but not deterministic
+
+An earlier revision of this file claimed the app could not leave
+`WIFI_CONNECTED`, and `connection-wifi-offline` was left unverified on that
+basis. That was wrong, and the correction overshot: one passing run was treated
+as proof, and the scenario was reinstated. Two runs on identical connection code
+settle it:
+
+| Head | Result |
+| --- | --- |
+| `d8b9490` | **pass**: `BLE → WIFI_CHECK_PENDING → WIFI → OFFLINE`, 34 requests |
+| `f7217d2` | **fail**: no new `E2E:CONNECTION;mode=OFFLINE` within 120 s |
+
+The cause is the ordering inside `tryWifiConnectionAndTriggerNextRequest()`:
+`hasWifiCapability()` is tested **before** the state check, so `WiFi: Not
+Initialized` yields `OFFLINE` on the next tick that takes that branch. In
+`WIFI_CONNECTED` the app does not poll, so whether such a tick ever arrives
+depends on a pending request, and a 120 s wait can pass or fail on unchanged
+code. `consumeWifiCheckRequest()` only governs the check branch below it.
+
+The scenario is therefore **removed** rather than left as a step that passes half
+the time: a coin flip teaches people to re-run until green, which is worse than a
+red step. What the two scenarios prove is narrower than "both directions around
+BLE", and the coverage entries say so:
+
+| Transition | Status | Evidence |
+| --- | --- | --- |
+| BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
+| BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
+| Wi-Fi → BLE | **driven at `a2d0523`, not yet green** | the same fix applies: the leg's own popup must be observed, and the run that drove one leg was `connection-ble-offline` |
+| offline → BLE | **driven, not yet green** | at `a2d0523` with openbox active the leg logged `menu opened by tap on attempt 1`, so the guard can now prove it; the run then failed on the canvas instead (see "The canvas rectangle is derived") and has to be repeated |
+| Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
+
+`communication.transitions` is therefore marked covered for the BLE → Wi-Fi and
+BLE → offline directions only; the return legs and Wi-Fi → offline stay
+unverified with those reasons, and the waiver for
+`communication.transition-indicators` says so. The open guard makes a run state
+which legs it actually drove, so the next VM run can settle them instead of
+inferring them from the app's mode report.
+
+Making it deterministic needs a way to force a poll tick. Two candidates, both
+untested here: drive the settings menu's "update sitemap over Wi-Fi" action,
+whose sync stop sets `BaseSyncDelegate.consumeWifiCheckRequest()` and so
+guarantees the check branch on the next tick; or an app-side liveness check on
+the poll cycle, which `hadSuccessfulConnectionWithinLimit()` was evidently meant
+to be but is never called. Either needs the VM, and the first also needs the
+settings-menu navigation that `localisation-settings-menu` records as
+unexercised.
+
+Two related facts, so they are not re-derived:
+
+- **A `COMMAND;result=success` while the app reports offline is possible.** The
+  simulator's Wi-Fi state does not change the host network, so a command the app
+  decides to send is still served. The connection state is the assertion
+  surface; a successful command is not evidence that the app was online. The
+  converse ordering was also measured: a press that lands during a state change
+  can execute a command before the app's next report.
+
 ## Fallback if Wine cannot drive the simulator menus
 
-From #140: restart-based mode transitions with reduced coverage. `start()`
-already takes the mode per launch, so a scenario can re-launch into another mode
-without a scenario-format change; only the runtime menu path remains unproven.
+The connection-mode capability is implemented on the **native** driver, not on
+Wine: under Wine the popups are in-window and the item cannot be selected
+deterministically (see "The menu bar is real, and where its popups are drawn
+decides the driver"). If the native menu plan turns out not to activate the item
+on the VM, the fallback is the one from #140: restart-based mode transitions with
+reduced coverage. `start()` already takes the mode per launch, so a scenario can
+re-launch into another mode without a scenario-format change — but that proves
+start-up mode, and the transition scenarios must then be reported skipped with
+that reason rather than made green.

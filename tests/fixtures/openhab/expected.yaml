@@ -51,6 +51,7 @@ sitemaps:
     - garmin_limit_over
     - garmin_localisation
     - garmin_localisation_long
+    - garmin_offline
     - garmin_unsupported
   dev:
     - garmin_commands
@@ -61,6 +62,7 @@ sitemaps:
     - garmin_limit_over
     - garmin_localisation
     - garmin_localisation_long
+    - garmin_offline
     - garmin_unsupported
 
 # The simulator rejects a JSON response above 16384 bytes with -402 (measured

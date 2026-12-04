@@ -61,8 +61,57 @@ def test_font_and_key_packages_are_installed() -> None:
         "libfontconfig1",
         "fontconfig",
         "openssl",
+        "default-jre",
+        # Wine, the fallback driver, and the native simulator's runtime. Both
+        # sets must be in one image while the fallback exists.
+        "wine",
+        "wine64",
+        "libgtk-3-0",
+        "libwebkit2gtk-4.0-37",
+        "libsecret-1-0",
+        "libnotify4",
+        "libusb-1.0-0",
+        "librsvg2-common",
+        "x11-xkb-utils",
     ):
-        assert re.search(rf"^\s+{re.escape(package)} \\$", text, re.MULTILINE), package
+        assert re.search(rf"^\s+{re.escape(package)}(?::\w+)? \\$", text, re.MULTILINE), package
+
+
+def test_the_jre_carries_awt_for_the_svg_rasteriser() -> None:
+    """monkeyc rasterises SVG through Batik, which initialises AWT.
+
+    On 22.04 ``libawt_xawt.so`` is only in the non-headless JRE; the headless
+    package made every resource compile fail with UnsatisfiedLinkError. The
+    build runs the shared check, which covers both the font manager and AWT.
+    """
+    text = _dockerfile()
+    assert re.search(r"^\s+default-jre \\$", text, re.MULTILINE)
+    assert not re.search(r"^\s+default-jre-headless \\$", text, re.MULTILINE)
+    assert "libawt_xawt" in text
+    assert "fontmanager_check.py" in text
+
+
+def test_the_pixbuf_cache_is_regenerated_for_the_native_simulator() -> None:
+    """A stale loader cache aborts the native build's first draw on an SVG."""
+    text = _dockerfile()
+    assert "gdk-pixbuf-query-loaders" in text
+    assert "loaders.cache" in text
+
+
+def test_the_image_smoke_checks_both_drivers() -> None:
+    """A missing Wine or GTK/WebKit piece must fail the build, not a launch."""
+    text = _dockerfile()
+    smoke = text[text.index("RUN wine --version") :]
+    assert "libgtk-3.so.0" in smoke
+    assert "libwebkit2gtk-4.0.so.37" in smoke
+    assert "loaders.cache" in smoke
+
+
+def test_the_base_image_is_22_for_the_native_simulator() -> None:
+    """24.04 dropped webkit2gtk-4.0, so the native binary cannot run there."""
+    text = _dockerfile()
+    assert re.search(r"^ARG RUNNER_BASE_IMAGE=ubuntu:22\.04$", text, re.MULTILINE)
+    assert compose_module.openhab_images()["runner_base"].tag == "22.04"
 
 
 def test_image_fails_when_libfontmanager_cannot_resolve() -> None:
@@ -160,6 +209,33 @@ def test_the_runner_healthcheck_requires_the_readiness_marker() -> None:
     assert healthcheck["start_period"] == "300s"
 
 
+def test_entrypoint_starts_a_window_manager_before_staging_the_sdk() -> None:
+    """Measured at 4dad35c: with no window manager the accelerators opened nothing.
+
+    A WM must own the root before anything needs input, and decorations must be
+    off: a titlebar would move the client window, and the canvas detection and the
+    446x700 goldens are anchored to the window as it is. `matchbox` is excluded
+    because the driver docs record it destroying the screen rectangle.
+    """
+    text = _entrypoint()
+    wm = text.index("openbox --config-file")
+    assert wm < text.index("staging the Connect IQ SDK:")
+    assert "<decor>no</decor>" in text
+    assert "<maximized>no</maximized>" in text
+    assert 'wmctrl -m 2>/dev/null | grep -q \'^Name: openbox\'' in text
+    # A WM that never takes the root is a warning, not a dead runner: the driver
+    # records the missing WM and the guard fails the menu step instead.
+    assert "warning: openbox did not take the root window" in text
+
+
+def test_the_runner_image_installs_the_window_manager() -> None:
+    dockerfile = _dockerfile()
+    # Both are needed: openbox to own the root, wmctrl to prove it does.
+    packages = dockerfile[dockerfile.index("apt-get install") :]
+    assert "openbox" in packages
+    assert "wmctrl" in packages
+
+
 def test_entrypoint_clears_a_stale_x_socket_before_starting_xvfb() -> None:
     """`docker restart` keeps the container filesystem, so the previous Xvfb's
     socket and lock survive with no server behind them and block a new Xvfb.
@@ -193,6 +269,44 @@ def test_entrypoint_fails_when_the_display_never_comes_up() -> None:
     failure = text[text.index(marker) :]
     assert "exit 78" in failure
     assert "Xvfb did not start" in failure
+
+
+def _openbox_rc() -> str:
+    """The XML the entrypoint writes to ``/tmp/e2e-openbox-rc.xml``."""
+    text = _entrypoint()
+    start = text.index("<<'OPENBOX_RC'\n") + len("<<'OPENBOX_RC'\n")
+    end = text.index("\nOPENBOX_RC\n", start)
+    return text[start:end] + "\n"
+
+
+def test_the_openbox_config_is_well_formed_xml() -> None:
+    """Measured on the VM: a malformed rc made openbox ignore the whole policy.
+
+    The entrypoint wrote ``<position force="no</position>``; openbox rejected
+    the file with ``parser error : Unescaped '<' not allowed in attributes
+    values``, ran on defaults and mapped a "Syntax Error" dialog that stole the
+    active window. Parsing the generated text is the regression guard - there is
+    no Docker in this tier.
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(_openbox_rc())
+    assert root.tag.endswith("openbox_config")
+    for tag in ("focusNew", "followMouse", "focusLast", "underMouse", "raiseOnFocus"):
+        assert root.find(f".//{{*}}{tag}") is not None, f"{tag} is missing"
+    position = root.find(".//{*}position")
+    assert position is not None
+    assert position.get("force") == "no"
+
+
+def test_entrypoint_fails_when_openbox_rejects_the_config() -> None:
+    """A rejected config is not a degraded WM: the focus policy is not in force."""
+    text = _entrypoint()
+    assert 'openbox --config-file "$openbox_rc" --sync' in text
+    assert "parser error" in text
+    assert "Syntax Error" in text
+    marker = text.index("if grep -q 'parser error'")
+    assert "exit 1" in text[marker:], "a rejected config must stop the container"
 
 
 def test_entrypoint_records_its_hash_before_anything_expensive() -> None:
