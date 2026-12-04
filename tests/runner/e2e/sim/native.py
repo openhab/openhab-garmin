@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional, Sequence, Tuple
 
 from ..sdk import require_native_simulator
+from ..trace import parse_lines
 from .base import Button, CONNECTION_TRACE_MODES, DriverError
 from .menubar import MENU_BAR_HEIGHT, describe_runs, ink_runs, settings_point
 from .menus import (
@@ -261,17 +262,6 @@ NATIVE_BLANK_SCREEN_COLOURS = 10
 def _paint_gate_enabled() -> bool:
     return os.environ.get(ENV_NATIVE_PAINT_GATE, "").strip() not in ("0", "false", "no")
 
-
-def _launch_failure_is_retryable(error: Exception) -> bool:
-    """True for the launch-time failures a fresh simulator can clear.
-
-    The paint gate restarts for a launch that never reached the app
-    (``monkeydo`` exits, or no ``E2E:CONNECTION``) because that is the same
-    per-process stall seen from the other end. A language mismatch or an error
-    view is a real result and is raised, not restarted.
-    """
-    text = str(error)
-    return "no connection mode" in text or "monkeydo exited" in text
 
 #: Keysyms this build has proven, on top of the two the shared Driver proved.
 #:
@@ -936,6 +926,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         state no key reaches the app and neither damage, a window move nor a
         re-map restores it; only a new simulator process does. A run that stalls
         is therefore restarted, and the gate re-checks the screen.
+
+        Only the not-painted state is retried. A readiness error is a real
+        result: for example a scenario with an empty URL legitimately shows the
+        configuration error view and never connects, which is ready (handled by
+        ``WineSimulatorDriver.wait_ready``) rather than something to restart.
         """
         attempts = (
             NATIVE_PAINT_GATE_ATTEMPTS
@@ -943,19 +938,20 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             else 1
         )
         for attempt in range(1, attempts + 1):
-            try:
-                super().wait_ready(timeout_s)
-            except DriverError as error:
-                if attempt >= attempts or not _launch_failure_is_retryable(error):
-                    raise
+            super().wait_ready(timeout_s)
+            if not _paint_gate_enabled():
+                break
+            if self._last_view_category() == "error":
+                # A configuration-error view is shown directly, not through the
+                # glance-to-app transition the gate exists for. On edge540 it
+                # differs from the glance by only ~1132 px (the screen is dark
+                # and small), so the pixel check would restart a correct run.
                 self._record(
-                    f"paint gate attempt {attempt}: readiness failed with a "
-                    f"launch-time error ({error}); restarting the simulator and "
-                    "the app instead of failing the step"
+                    "paint gate: the app is on the error view, so there is no "
+                    "glance-to-app transition to gate"
                 )
-                self._restart_for_paint_gate()
-                continue
-            if _paint_gate_enabled() and not self._app_painted():
+                break
+            if not self._app_painted():
                 if attempt >= attempts:
                     raise DriverError(
                         "the app is open (E2E:CONNECTION and a sitemap view) but "
@@ -982,6 +978,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         # app failure, so it is cleaned rather than assumed.
         self._record_permanent_windows()
         self._ensure_clean_menu_state(self._require_window(), where="simulator start")
+
+    def _last_view_category(self) -> Optional[str]:
+        """Category of the newest ``E2E:VIEW``, or ``None`` when there is none."""
+        for event in reversed(parse_lines(list(self.events()))):
+            if event.event == "VIEW":
+                return event.get("category")
+        return None
 
     def _app_painted(self) -> bool:
         """True when the post-launch screen is not the pre-launch glance.

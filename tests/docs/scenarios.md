@@ -30,12 +30,19 @@ manual_checks:                 # optional; exercised but not machine-asserted
   - The rendered text is review-only.
 
 # optional
+build_profile: without-glance  # watch-app | without-glance | with-glance; default is the run's
 settings:                      # merged onto the fixture, validated against settings.xml
   pollingInterval_0: 250
 shim:                          # fault script, see tests/shim/README.md
   rules: [...]
 notes: Free-form operator note.
 ```
+
+`build_profile` exists for a scenario whose documented startup state is only
+reachable with a particular manifest: the `localisation-error-config-url*`
+rounds select `without-glance` because the `watch-app` manifest makes the
+simulator exit the app before it renders the configuration error view (measured
+at #446). A scenario without it uses the run's profile.
 
 **Two properties a scenario always wins over its fixture.** `openhab.sitemap`
 becomes the compiled `sitemap_0`, and the harness's shim URL becomes `url_0`,

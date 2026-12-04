@@ -1267,6 +1267,18 @@ def test_the_language_index_is_written_for_a_mapped_code(
     )
     driver._language_index_map = None
     assert driver._language_ini_value("deu") == "7"
+    assert driver._language_ini_value("eng") == "0", (
+        "eng is written like any other code: the simulator's own default is "
+        "French on edge540 (measured at #446), so removing the key is not eng"
+    )
+
+
+def test_the_default_language_falls_back_to_removal_when_it_has_no_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = _driver(tmp_path)
+    monkeypatch.setattr("e2e.sim.wine.load_language_index", lambda: {"deu": 7})
+    driver._language_index_map = None
     assert driver._language_ini_value("eng") is None
 
 
@@ -2254,6 +2266,36 @@ def test_readiness_allows_a_deliberate_config_error_view(tmp_path: Path) -> None
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=2"),
     ]
     driver.wait_ready(5.0)
+
+
+def test_readiness_accepts_the_config_error_view_without_a_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documented state for an empty URL is `ERRORVIEW;id=UI:CONFIG`.
+
+    Nothing else is emitted for those scenarios (`localisation-error-config-url*`):
+    no CONNECTION and no SITEMAP. The measured trace is the glance view, then the
+    configuration ERRORVIEW, then the error VIEW. Readiness must accept it, and
+    must not wait for a poll that can never arrive.
+    """
+    driver = _ready_driver(tmp_path, language="eng", url="")
+    polled: list = []
+    monkeypatch.setattr(
+        driver, "_wait_for_first_poll", lambda *a, **k: polled.append(1)
+    )
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
+        (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
+        (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
+    ]
+
+    driver.wait_ready(5.0)
+
+    assert polled == [], "no connection means no poll to wait for"
+    log = _driver_log(driver)
+    assert "configuration error view" in log
+    assert "empty server URL" in log
 
 
 def test_readiness_waits_for_the_first_sitemap_attempt(tmp_path: Path) -> None:

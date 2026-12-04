@@ -1832,11 +1832,19 @@ class WineSimulatorDriver(SimulatorDriver):
         return cached
 
     def _language_ini_value(self, language: str) -> Optional[str]:
-        """The numeric ``Language`` value, or ``None`` for the simulator default."""
-        if language == DEFAULT_LANGUAGE:
-            return None
+        """The numeric ``Language`` value, or ``None`` for the simulator default.
+
+        ``eng`` is **not** special-cased to "remove the key": the simulator's own
+        default is not English on every device (measured at #446: ``edge540``
+        starts in French, so a run that removed the key reported ``fre``). The
+        measured map has an index for ``eng`` too, so it is written like any
+        other language. ``None`` remains for a code with no measured index only
+        when that code is the default.
+        """
         index = language_index(language, self._language_map())
         if index is None:
+            if language == DEFAULT_LANGUAGE:
+                return None
             raise DriverError(
                 f"language {language!r} has no measured simulator index, so it "
                 "cannot be provisioned.\n"
@@ -1949,21 +1957,49 @@ class WineSimulatorDriver(SimulatorDriver):
         # app must not look like a launch failure caused by the language.
         parsed = self._open_app_if_needed(parsed, deadline)
 
-        if self._settings is not None and self._settings.url:
-            for event in parsed:
-                if event.event == "ERRORVIEW" and event.get("id") == "UI:CONFIG":
-                    raise DriverError(
-                        "the app showed the configuration error view "
-                        "(`ERRORVIEW;id=UI:CONFIG`), so the property defaults it "
-                        "was compiled with do not contain the URL.\n"
-                        f"properties requested: {sorted(self._settings.properties)}\n"
-                        f"properties file written: {self._settings_file or '<none>'}\n"
-                        "Properties are built into the PRG by `e2e build` (a "
-                        "settings.xml resource override asserted against monkeyc's "
-                        "settings JSON). Rebuild with the scenario's fixture, or "
-                        f"pass --prg with a PRG built that way, or set "
-                        f"{ENV_SETTINGS_FILE} to an explicit properties file."
-                    )
+        # A scenario can compile an empty server URL on purpose (the
+        # `localisation-error-config-url*` rounds). AppSettings then throws, and
+        # the app's documented state is the full-screen configuration error view:
+        #
+        #   E2E:ERRORVIEW;id=UI:CONFIG;code=-
+        #   E2E:VIEW;category=error;view=ErrorView;depth=1
+        #
+        # Nothing else is emitted - no CONNECTION and no SITEMAP - so readiness
+        # must accept this state or it can never pass. With a URL configured the
+        # same view is a build defect and is still raised.
+        config_error = next(
+            (
+                event
+                for event in parsed
+                if event.event == "ERRORVIEW" and event.get("id") == "UI:CONFIG"
+            ),
+            None,
+        )
+        if config_error is not None:
+            if self._settings is not None and self._settings.url:
+                raise DriverError(
+                    "the app showed the configuration error view "
+                    "(`ERRORVIEW;id=UI:CONFIG`), so the property defaults it "
+                    "was compiled with do not contain the URL.\n"
+                    f"properties requested: {sorted(self._settings.properties)}\n"
+                    f"properties file written: {self._settings_file or '<none>'}\n"
+                    "Properties are built into the PRG by `e2e build` (a "
+                    "settings.xml resource override asserted against monkeyc's "
+                    "settings JSON). Rebuild with the scenario's fixture, or "
+                    f"pass --prg with a PRG built that way, or set "
+                    f"{ENV_SETTINGS_FILE} to an explicit properties file."
+                )
+            self._record(
+                "ready: the app shows the configuration error view "
+                "(`ERRORVIEW;id=UI:CONFIG`), which is this scenario's expected "
+                "state for an empty server URL. No connection mode and no sitemap "
+                "poll are expected; the scenario asserts the view itself."
+            )
+            self._record_device_title()
+            self._verify_window_geometry()
+            if language_error:
+                raise DriverError(language_error)
+            return
 
         modes = [event.get("mode") for event in parsed if event.event == "CONNECTION"]
         self._record(

@@ -122,10 +122,19 @@ Issue #446 measured three defects, all below the harness:
 
    So `wait_ready` runs a **paint gate**: it compares the post-launch screen with
    the pre-launch glance and restarts the simulator and the app when the app was
-   not painted (`NATIVE_PAINT_GATE_ATTEMPTS = 3`). It also restarts a launch that
-   never reached the app (`monkeydo` exits, or no `E2E:CONNECTION`), which is the
-   same defect seen from the other side. `E2E_NATIVE_PAINT_GATE=0` disables it
-   for measurement.
+   not painted (`NATIVE_PAINT_GATE_ATTEMPTS = 6`). Only that state is retried: a
+   readiness error is surfaced immediately, because it is a result, not a stall.
+   `E2E_NATIVE_PAINT_GATE=0` disables the gate for measurement.
+
+   A scenario can deliberately compile an empty server URL
+   (`localisation-error-config-url*`). The app's documented state is then
+   `E2E:ERRORVIEW;id=UI:CONFIG` followed by the error view, with **no**
+   `CONNECTION` and **no** `SITEMAP`; readiness accepts that state and the
+   scenario asserts it. That startup state is only reachable with the widget
+   manifest, so those scenarios select `build_profile: without-glance`. The gate
+   does not restart an app that is on its error view: the view is shown directly,
+   not through the glance-to-app transition, and on edge540 it differs from the
+   glance by only ~1132 px.
 
    Counts in a clean container (no concurrent runs): 8/8 runs of
    `smoke/input-delivery-first-press` passed, every launch opened on retry 1 and
@@ -134,7 +143,9 @@ Issue #446 measured three defects, all below the harness:
    not a machine that is stalled for every process at once; when that happens the
    run fails with the message above and the `paint-gate-*.png` captures. Two
    scenarios with a one-shot shim rule (`times: N`) failed until the engine
-   re-applied their rules after a restart; each then passed 2/2.
+   re-applied their rules after a restart; each then passed 2/2. The
+   `localisation-error-config-url*` rounds failed readiness before this change
+   and take about a minute each afterwards, with no restarts.
 
 | | `native` | `wine` |
 | --- | --- | --- |
@@ -285,7 +296,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `set_connection_mode` | implemented (native), **green but not reliable** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it, and `wine` raises because it cannot script the in-window menu. `connection-ble-wifi` passed twice at earlier heads and the transition is proven by trace, but the accelerator fails for a whole run at random (1 run in 4, identical activation signals), so the step is documented as a known flake with a re-run-once policy rather than called stable. |
 | mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
 | night mode | partial, start-up only | `nightMode` is an ini key: `E2E_WINE_NIGHT_MODE=1` (or a restart with `--night`) starts in night mode. The night theme changing mid-run is a menu action and stays waived. |
-| language (`eng`/`deu`/...) | implemented, per code | `eng` removes the `Language` key (simulator default); every other code writes the **numeric** index from `tests/config/simulator-languages.json` and the reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
+| language (`eng`/`deu`/...) | implemented, per code | Every code, **including `eng`**, writes the **numeric** index from `tests/config/simulator-languages.json`; `eng` is not special-cased to "remove the key" because the simulator's own default is not English on every device (edge540 starts in French, measured at #446). The reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
 | app properties | implemented, verified at build | Compiled into the PRG through a `settings.xml` resource override; `e2e build` asserts the defaults `monkeyc` emitted, and `wait_ready` rejects a `UI:CONFIG` error view. See below. |
 
 ## Application properties
@@ -665,6 +676,12 @@ builds compile the `watch-app` profile. Three profiles exist:
 | `watch-app` (default) | Stubs the glance view **and** writes `<artifacts>/build/manifest-watch-app.xml` with `type="watch-app"`, pointing the generated jungle's `project.manifest` at it | The right app type for a direct launch, which the driver performs with DOWN then SELECT. The glance view is stubbed, so widget and glance modes are **not covered**. |
 | `without-glance` | Stubs the glance view, keeps the widget manifest | Compiles, and the widget still starts in glance mode. |
 | `with-glance` | Compiles the app's own glance view | Not yet measured. The `Invalid Font Specified` crash this profile used to hit was the empty device font pack, which the runner now stages; whether the real glance renders with the pack in place is the open question, not a known defect. |
+
+A scenario may name its own `build_profile`; the run's profile remains the default for
+every scenario that does not. The `localisation-error-config-url*` scenarios select
+`without-glance`: with the `watch-app` manifest the simulator exits the app before it
+renders the configuration error view (measured at #446), so their documented startup state
+is only reachable with the widget manifest.
 
 `watch-app` is the only valid plain-app type in `monkeybrains.jar`
 (`AppTypeManager`: `audio-content-provider-app`, `background`, `datafield`,
@@ -1079,9 +1096,12 @@ window-manager restart. Only a new simulator process paints.
 
 `wait_ready` therefore runs a paint gate: it compares the post-launch screen with the
 pre-launch glance (and rejects a blank window, which has 2 colours) and restarts the
-simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (6). The
-same restart covers a launch that never reaches the app (`monkeydo` exits, or no
-`E2E:CONNECTION`). `E2E_NATIVE_PAINT_GATE=0` disables it for measurement. A restart discards
+simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (6).
+Only the not-painted state is retried: a readiness error is surfaced immediately, and an
+app that is on its **error view** is not gated at all, because that view is shown directly
+rather than through the glance-to-app transition (edge540's configuration error view
+differs from the glance by only ~1132 px, so the pixel check would restart a correct run).
+`E2E_NATIVE_PAINT_GATE=0` disables it for measurement. A restart discards
 an app that may already have consumed a one-shot scenario rule (`times: N`), so the engine
 re-applies the scenario's startup shim rules through `driver.on_restart`.
 
