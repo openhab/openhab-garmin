@@ -2698,6 +2698,16 @@ class WineSimulatorDriver(SimulatorDriver):
         """What the last ``press`` used and, if measured, what it changed."""
         return self._last_press
 
+    def _reestablish_focus(self, window: str) -> str:
+        """Re-establish input focus before a press is retried.
+
+        Wine's input path has no ``FocusIn`` gate, so a retry is a plain
+        re-send there; the native driver overrides this. The returned phrase is
+        recorded on the attempt line, so a failure says whether the retry
+        re-focused or only re-sent.
+        """
+        return "plain re-send"
+
     def press_measured(
         self,
         button: Button,
@@ -2726,11 +2736,15 @@ class WineSimulatorDriver(SimulatorDriver):
           key produces.
 
         A press that did not satisfy ``require`` is re-issued up to ``retries``
-        times, because the guest loses the first click after a view appears. It
-        is only safe because *nothing was accepted* -- an accepted press is
-        never repeated. Every attempt keeps its mechanism, its evidence and
-        whether the baseline had settled, so "the click was lost" and "the app
-        received the select and did nothing" are different lines.
+        times, because the guest loses the first key after a view appears. On
+        native each retry re-establishes X focus first (drop to the root, then
+        activate again), because keys go to the X focus window and the simulator
+        drops them until GTK has processed a ``FocusIn``; a plain re-send lands
+        in the same state and is lost again. It is only safe because *nothing
+        was accepted* -- an accepted press is never repeated. Every attempt keeps
+        its mechanism, its evidence and whether the baseline had settled, so "the
+        click was lost" and "the app received the select and did nothing" are
+        different lines.
         """
         if require not in ("effect", "input"):
             raise DriverError(f"unknown press requirement {require!r}")
@@ -2763,6 +2777,15 @@ class WineSimulatorDriver(SimulatorDriver):
         call_started = time.monotonic()
         accepted = False
         for attempt in range(1, max(0, int(retries)) + 2):
+            if attempt == 1:
+                focus_note = "plain send"
+            else:
+                # A key is delivered to the X focus window. The native
+                # simulator drops keys until GTK has processed a FocusIn for
+                # the activation, so re-sending into the same focus state is
+                # blind; the retry re-establishes focus first (see
+                # NativeSimulatorDriver._reestablish_focus).
+                focus_note = self._reestablish_focus(window)
             settled = self._settle_screen(region)
             before = shots / f"press-{button.value.lower()}-{attempt}-before.png"
             if region is not None:
@@ -2788,6 +2811,7 @@ class WineSimulatorDriver(SimulatorDriver):
                     else "no app event"
                 )
                 + ("" if strong or not effect else "; pixels only")
+                + f"; {focus_note}"
             )
             self._record(f"press measurement {attempts[-1]}")
             if accepted:

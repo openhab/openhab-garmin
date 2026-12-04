@@ -657,6 +657,89 @@ def test_press_evidence_ignores_events_from_before_the_press(
     assert "effect=none" in result.describe()
 
 
+def test_a_press_retry_reestablishes_focus_before_sending_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured at `c210da1`: a blind re-send is dropped again.
+
+    A key goes to the X focus window, and GTK drops it until it has processed a
+    FocusIn. The retry must therefore re-establish focus before pressing again.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    order: List[tuple] = []
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        order.append(("press", button.value))
+
+    def reestablish(window):  # noqa: ANN001
+        order.append(("focus", window))
+        return "focus re-established (root 543 -> window 42)"
+
+    monkeypatch.setattr(driver, "press", press)
+    monkeypatch.setattr(driver, "_reestablish_focus", reestablish)
+    monkeypatch.setattr(driver, "timed_events", lambda: ())
+    monkeypatch.setattr(driver, "events", lambda: ())
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(
+        Button.ENTER, timeout_s=0.01, retries=1, require="input"
+    )
+
+    assert order == [("press", "ENTER"), ("focus", "42"), ("press", "ENTER")], order
+    assert "plain send" in result.attempts[0]
+    assert "focus re-established" in result.attempts[1]
+
+
+def test_a_delivered_press_does_not_reestablish_focus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first attempt the app acknowledged must not add a re-focus."""
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    order: List[tuple] = []
+    lines: List[tuple] = []
+
+    def press(button, count=1, **kwargs):  # noqa: ANN001
+        order.append(("press", button.value))
+        lines.append(
+            (
+                time.monotonic() + 0.001,
+                "E2E:INPUT;button=select;view=HomepageMenu;depth=1",
+            )
+        )
+
+    def reestablish(window):  # noqa: ANN001
+        raise AssertionError("a delivered press must not re-focus")
+
+    monkeypatch.setattr(driver, "press", press)
+    monkeypatch.setattr(driver, "_reestablish_focus", reestablish)
+    monkeypatch.setattr(driver, "timed_events", lambda: tuple(lines))
+    monkeypatch.setattr(driver, "events", lambda: tuple(line for _, line in lines))
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    result = driver.press_measured(
+        Button.ENTER, timeout_s=0.05, retries=1, require="input"
+    )
+
+    assert result.strong, result.describe()
+    assert order == [("press", "ENTER")], order
+
+
 def test_press_measured_reports_no_effect_when_nothing_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

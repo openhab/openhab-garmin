@@ -594,3 +594,37 @@ def test_missing_libraries_are_read_from_ldd_output() -> None:
     )
     assert parse_missing_libraries("") == ()
     assert parse_missing_libraries("not a dynamic executable") == ()
+
+
+def test_the_native_retry_drops_focus_to_the_root_then_activates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key goes to the X focus window; a retry needs a fresh FocusIn.
+
+    Measured at `c210da1`: a blind re-send into the same focus state is lost
+    again, so the driver drops focus to the root first and then re-activates.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    monkeypatch.setattr(driver, "_root_window_id", lambda: "543")
+    activated: list = []
+    monkeypatch.setattr(
+        driver, "_focus_window", lambda window: activated.append(window)
+    )
+    monkeypatch.setattr(driver, "_log_activation", lambda window, where: None)
+
+    class _Run:
+        def __init__(self) -> None:
+            self.commands: list = []
+
+        def __call__(self, command, **kwargs):  # noqa: ANN001
+            self.commands.append(list(command))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    run = _Run()
+    driver._run = run  # type: ignore[method-assign]
+
+    note = driver._reestablish_focus("42")
+
+    assert run.commands == [["xdotool", "windowfocus", "--sync", "543"]]
+    assert activated == ["42"], "the window is activated after focus is dropped"
+    assert "root 543" in note and "window 42" in note
