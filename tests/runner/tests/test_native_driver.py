@@ -710,6 +710,25 @@ def test_the_paint_gate_restarts_a_stalled_launch(
     assert "the app is open but not painted" in log
 
 
+def test_a_paint_gate_restart_reapplies_the_scenario_faults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A one-shot rule was consumed by the discarded app; the engine re-applies it."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._device = object()
+    driver._settings = object()
+    driver._mode = "ble"
+    driver._language = "eng"
+    driver._language_value = None
+    monkeypatch.setattr(driver, "_start_with", lambda *a, **k: None)
+    calls: list = []
+    driver.on_restart = lambda: calls.append(1)
+
+    driver._restart_for_paint_gate()
+
+    assert calls == [1]
+
+
 def test_the_paint_gate_fails_after_its_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

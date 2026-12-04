@@ -127,11 +127,14 @@ The native driver is the CLI default and its input path is now deterministic.
    same defect seen from the other side. `E2E_NATIVE_PAINT_GATE=0` disables it
    for measurement.
 
-   Counts in a clean container (no concurrent runs): 3/3 scenarios passed with
-   the gate; one needed two launch restarts and one needed two paint restarts.
-   The attempt budget covers a per-process stall, not a machine that is stalled
-   for every process at once; when that happens the run fails with the message
-   above and the `paint-gate-*.png` captures.
+   Counts in a clean container (no concurrent runs): 8/8 runs of
+   `smoke/input-delivery-first-press` passed, every launch opened on retry 1 and
+   every first press on attempt 1, and the gate recovered 5 first-attempt stalls
+   (one run needed two restarts). The attempt budget covers a per-process stall,
+   not a machine that is stalled for every process at once; when that happens the
+   run fails with the message above and the `paint-gate-*.png` captures. Two
+   scenarios with a one-shot shim rule (`times: N`) failed until the engine
+   re-applied their rules after a restart; each then passed 2/2.
 
 | | `native` | `wine` |
 | --- | --- | --- |
@@ -1076,9 +1079,11 @@ window-manager restart. Only a new simulator process paints.
 
 `wait_ready` therefore runs a paint gate: it compares the post-launch screen with the
 pre-launch glance (and rejects a blank window, which has 2 colours) and restarts the
-simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (3). The
+simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (6). The
 same restart covers a launch that never reaches the app (`monkeydo` exits, or no
-`E2E:CONNECTION`). `E2E_NATIVE_PAINT_GATE=0` disables it for measurement.
+`E2E:CONNECTION`). `E2E_NATIVE_PAINT_GATE=0` disables it for measurement. A restart discards
+an app that may already have consumed a one-shot scenario rule (`times: N`), so the engine
+re-applies the scenario's startup shim rules through `driver.on_restart`.
 
 A run must not be diagnosed while another run is using the same container: a second
 simulator holds port 1234 and the app can connect to the wrong one, which looks exactly

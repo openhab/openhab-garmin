@@ -1037,6 +1037,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             language=self._language,
             language_value=self._language_value,
         )
+        callback = self.on_restart
+        if callback is not None:
+            # A one-shot scenario fault (``times: N``) was consumed by the
+            # discarded app; the engine re-applies the startup rules here.
+            callback()
 
     def _launch_plans(self, device):  # type: ignore[no-untyped-def]
         """Launch with the **keyboard only**; no mouse variant.

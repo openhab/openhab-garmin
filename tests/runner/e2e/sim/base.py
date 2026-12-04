@@ -17,7 +17,7 @@ import abc
 import time
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar, List, Optional, Sequence
+from typing import Callable, ClassVar, List, Optional, Sequence
 
 from ..config import Device
 from ..settings import AppSettings
@@ -97,6 +97,12 @@ class SimulatorDriver(abc.ABC):
     #: back to the window rectangle instead of failing, while still failing for a
     #: point outside it.
     pointer_top_level_fallback: ClassVar[bool] = False
+
+    #: Called after the driver restarts the simulator and app on its own (the
+    #: native paint gate does). The engine installs it to re-apply the scenario's
+    #: startup shim rules, because a one-shot rule (``times: N``) is consumed by
+    #: the discarded app and the restarted app would otherwise never see it.
+    on_restart: Optional[Callable[[], None]] = None
 
     #: True when a plain XTEST key tap is not delivered to the window and the
     #: key must be held (``keydown``, a short pause, ``keyup``). Measured on the
