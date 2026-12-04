@@ -641,6 +641,7 @@ class ScenarioRunner:
                 "  Nothing on screen changed from a settled baseline and the app "
                 "reported no event, so the press cannot be shown to have reached "
                 "the app.\n" + state
+                + self._input_diagnostics(context)
             )
         if expect == "none" and result.effect:
             raise AssertionFailure(

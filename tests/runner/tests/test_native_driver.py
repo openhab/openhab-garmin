@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from e2e.sdk import SdkLayout
-from e2e.sim import DRIVER_NAMES, DriverError, NativeSimulatorDriver, create_driver
+from e2e.sim import DRIVER_NAMES, Button, DriverError, NativeSimulatorDriver, create_driver
 from e2e.sim.menus import menu_key_plan
 
 
@@ -574,6 +574,70 @@ def test_pixel_dump_parsing_and_canvas_detection() -> None:
     assert locate_canvas(uniform, 8, 6, 4, 3) is None
     # The declared screen size must fit inside the window.
     assert locate_canvas(parsed, 8, 6, 9, 3) is None
+
+
+def test_a_failed_press_state_names_the_focused_window_and_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The capture must make a focus-id/content-child mismatch visible.
+
+    It also writes the same text as an artifact, so the failing step's message
+    and the bundle carry the same evidence.
+    """
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    driver._window = "4194316"
+    driver._detected_screen_rect = None
+    monkeypatch.setattr(driver, "_window_focus", lambda: "4194316")
+    monkeypatch.setattr(driver, "_active_window", lambda: "4194316")
+    monkeypatch.setattr(
+        driver,
+        "_geometry",
+        lambda window: {"x": 0, "y": 0, "width": 446, "height": 700},
+    )
+    monkeypatch.setattr(driver, "_input_child", lambda window: "4194400")
+    monkeypatch.setattr(
+        driver, "_mouse_location", lambda: {"x": 100, "y": 100, "window": 0}
+    )
+    monkeypatch.setattr(driver, "_children_ids", lambda: [4194316])
+    monkeypatch.setattr(driver, "_record", lambda message: None)
+
+    class _Run:
+        def __init__(self) -> None:
+            self.commands: list = []
+
+        def __call__(self, command, **kwargs):  # noqa: ANN001
+            self.commands.append(list(command))
+            stdout = ""
+            if command[:3] == ["xwininfo", "-root", "-tree"]:
+                stdout = (
+                    'xwininfo: Window id: 0x1 (the root window)\n'
+                    '  0x40000c "CIQ Simulator": ("simulator") 446x700+0+0\n'
+                    '    0x400010 "canvas": ("simulator") 446x607+0+0'
+                )
+            return type("R", (), {"returncode": 0, "stdout": stdout, "stderr": ""})()
+
+    run = _Run()
+    driver._run = run  # type: ignore[method-assign]
+
+    driver._capture_press_x_state(Button.ENTER, 1)
+
+    text = driver._press_x_states[0]
+    assert "xdotool getwindowfocus: '4194316'" in text
+    assert "xdotool getwindowgeometry 4194316" in text
+    assert "xprop -root _NET_ACTIVE_WINDOW: 4194316" in text
+    assert "content child 4194400" in text and "canvas not detected yet" in text
+    assert "inside simulator=True" in text
+    assert "xwininfo -root -tree:" in text and "0x400010 \"canvas\"" in text
+    artifact = tmp_path / "artifacts" / "logs" / "press-x-state.txt"
+    assert artifact.is_file()
+    assert "=== ENTER attempt 1 ===" in artifact.read_text(encoding="utf-8")
+
+    driver._capture_press_x_state(Button.DOWN, 2)
+    saved = artifact.read_text(encoding="utf-8")
+    assert "=== ENTER attempt 1 ===" in saved and "=== DOWN attempt 2 ===" in saved
+    assert "x state artifact" in driver.input_diagnostics()
 
 
 def test_missing_libraries_are_read_from_ldd_output() -> None:

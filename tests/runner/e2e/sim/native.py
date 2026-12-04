@@ -91,6 +91,7 @@ from .wine import (
     parse_map_state,
     parse_screen_rect,
     png_problem,
+    point_inside,
     tail,
     xdotool_key_command,
     xdotool_keydown_command,
@@ -2377,6 +2378,82 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             detail = f"menu closed after {attempts} Escape(s); focus on window {window}"
         return detail
 
+    def _capture_press_x_state(self, button: Button, attempt: int) -> None:
+        """Record the X state of a failed attempt, for the message and a file.
+
+        The press is lost with the toplevel focused, so the question the next
+        reader has to answer is which window X *actually* routes keys to and
+        whether the driver's belief about the content child and canvas matches
+        it. The whole tree is included because a content child that is not the
+        focus id is invisible in a summary; ``xwininfo -root -tree`` shows it
+        with its geometry. Both attempts are kept, so they can be compared.
+        """
+        if attempt == 1:
+            self._press_x_states = []
+        window = self._window or "?"
+        lines = [f"=== {button.value} attempt {attempt} ==="]
+        focus = self._window_focus()
+        lines.append(f"  xdotool getwindowfocus: {focus!r}")
+        if focus and focus.isdigit():
+            try:
+                geometry = self._geometry(focus)
+                lines.append(f"  xdotool getwindowgeometry {focus}: {geometry}")
+            except DriverError as error:
+                lines.append(f"  xdotool getwindowgeometry {focus}: {error}")
+        else:
+            lines.append("  xdotool getwindowgeometry: no focused window id")
+        lines.append(f"  xprop -root _NET_ACTIVE_WINDOW: {self._active_window()}")
+        try:
+            child = self._input_child(window) if window != "?" else "?"
+        except DriverError as error:
+            child = f"unavailable ({error})"
+        rect = self._detected_screen_rect
+        canvas = (
+            f"x={rect.x},y={rect.y},width={rect.width},height={rect.height}"
+            if rect is not None
+            else "not detected yet"
+        )
+        lines.append(
+            f"  driver believes: simulator {window}, content child {child}, "
+            f"canvas {canvas}"
+        )
+        location = self._mouse_location()
+        if location is None:
+            lines.append("  pointer: location unavailable")
+        else:
+            try:
+                geometry = self._geometry(window) if window != "?" else {}
+            except DriverError:
+                geometry = {}
+            inside = str(location.get("window")) == str(window) or point_inside(
+                geometry, location.get("x", 0), location.get("y", 0)
+            )
+            lines.append(
+                f"  pointer: x={location.get('x')} y={location.get('y')} "
+                f"window={location.get('window')} inside simulator={inside}"
+            )
+        try:
+            tree = self._run(
+                ["xwininfo", "-root", "-tree"],
+                check=False,
+                action="xwininfo -root -tree",
+            )
+            lines.append("  xwininfo -root -tree:")
+            lines.extend(f"    {line}" for line in (tree.stdout or "").splitlines())
+        except DriverError as error:
+            lines.append(f"  xwininfo -root -tree: unavailable ({error})")
+        text = "\n".join(lines)
+        self._press_x_states.append(text)
+        artifact = self.artifact_dir / "logs" / "press-x-state.txt"
+        try:
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_text(
+                "\n\n".join(self._press_x_states) + "\n", encoding="utf-8"
+            )
+        except OSError as error:
+            self._record(f"warning: could not write {artifact}: {error}")
+        self._record(text)
+
     def input_diagnostics(self) -> str:
         """What the X server says about input at the moment a press failed.
 
@@ -2402,10 +2479,20 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             text = (completed.stdout or "") + (completed.stderr or "")
             if is_viewable(text):
                 open_windows.append(candidate)
-        return (
+        summary = (
             f"  input: viewable window(s) besides the simulator: "
             f"{open_windows or 'none'}; all child windows: {len(children)}; "
             f"focus reports {self._window_focus()!r} (simulator {window})"
+        )
+        states = getattr(self, "_press_x_states", [])
+        if not states:
+            return summary
+        artifact = self.artifact_dir / "logs" / "press-x-state.txt"
+        return (
+            "\n"
+            + "\n".join(states)
+            + f"\n  x state artifact: {artifact}\n"
+            + summary
         )
 
     # -- simulator runtime log --------------------------------------------

@@ -2698,6 +2698,9 @@ class WineSimulatorDriver(SimulatorDriver):
         """What the last ``press`` used and, if measured, what it changed."""
         return self._last_press
 
+    def _capture_press_x_state(self, button: Button, attempt: int) -> None:
+        """Record the X state of a failed press attempt. Native overrides."""
+
     def press_measured(
         self,
         button: Button,
@@ -2792,6 +2795,7 @@ class WineSimulatorDriver(SimulatorDriver):
             self._record(f"press measurement {attempts[-1]}")
             if accepted:
                 break
+            self._capture_press_x_state(button, attempt)
             if attempt <= int(retries):
                 self._record(
                     f"press {button.value}: {require} not proven, re-issuing "

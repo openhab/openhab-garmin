@@ -657,6 +657,39 @@ def test_press_evidence_ignores_events_from_before_the_press(
     assert "effect=none" in result.describe()
 
 
+def test_a_failed_press_captures_the_x_state_for_each_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure must carry what X said, for both attempts.
+
+    "no app event" cannot say which window X routed the key to; the tree, focus
+    and pointer belong to the failure itself, not to a later probe.
+    """
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(driver, "timed_events", lambda: ())
+    monkeypatch.setattr(driver, "events", lambda: ())
+    calls: List[tuple] = []
+    monkeypatch.setattr(
+        driver,
+        "_capture_press_x_state",
+        lambda button, attempt: calls.append((button.value, attempt)),
+    )
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    driver.press_measured(Button.ENTER, timeout_s=0.01, retries=1, require="input")
+
+    assert calls == [("ENTER", 1), ("ENTER", 2)], calls
+
+
 def test_press_measured_reports_no_effect_when_nothing_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
