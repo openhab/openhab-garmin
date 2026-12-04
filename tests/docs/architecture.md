@@ -102,8 +102,10 @@ The sitemaps are deliberately small. The Connect IQ simulator rejects a JSON
 response above 16,384 bytes with `-402`, measured on the pinned SDK; the old
 single `garmin_e2e` payload was 26,609 bytes and could not reach the app. The
 fixtures are split by scenario boundary, the manifest enforces a 12,288-byte
-authoring budget, and two generated fixtures pin the near/over sides of the
-limit for the `limits.*` scenarios. See [fixture-limits.md](fixture-limits.md).
+authoring budget (a BLE budget: a scenario that reaches Wi-Fi must stay below the
+simulator's lower Wi-Fi limit), and two generated fixtures pin the near/over
+sides of the limit for the `limits.*` scenarios. See
+[fixture-limits.md](fixture-limits.md).
 
 ## Runner start-up
 

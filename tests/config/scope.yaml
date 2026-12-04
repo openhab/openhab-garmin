@@ -105,7 +105,7 @@ entries:
     title: Data behaviour after a transition (polling resumes, Wi-Fi does not poll, cached sitemap reused)
   - id: communication.wifi-sync
     section: communication
-    title: Wi-Fi sync mode, manual update, last-update timestamp, sync views, failed sync and the lower size limit
+    title: Wi-Fi sync mode, manual update, last-update timestamp, sync views, failed sync and the simulator's lower Wi-Fi limit
   - id: communication.command-semantics
     section: communication
     title: Command semantics per mode (toggle choice, releaseOnly slider, offline toast)

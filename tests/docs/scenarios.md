@@ -90,6 +90,19 @@ The `openhab.profile` field selects which fixture tree the scenario expects:
 `fixtures/openhab/conf-dev` overlay. It is not a URL selector; both profiles
 serve on the URL Compose gives the runner.
 
+### A scenario that touches Wi-Fi needs a Wi-Fi-safe sitemap
+
+The 12,288-byte fixture budget is a **BLE** budget. The simulator's Wi-Fi sync
+channel rejects smaller responses with `-402`; that is a simulator bug (present
+on both simulator builds, absent on hardware, #298, #450), not app behaviour.
+Any scenario that reaches Wi-Fi — `mode: wifi`, a `connection` step to `wifi`, a
+Wi-Fi sync test, or a command sent over Wi-Fi — must therefore use a Wi-Fi-safe
+sitemap below ~11 KiB. `garmin_localisation` (11,224 B) is the measured safe
+fixture; `garmin_commands`, `garmin_dynamic`, `garmin_localisation_long` and
+`garmin_unsupported` are smaller and safe too. Do not use `garmin_e2e`
+(12,430 B) in a Wi-Fi scenario. The measured table and the full rule are in
+[fixture-limits.md](fixture-limits.md).
+
 ### openHAB profiles: a complete run is one pass per profile
 
 Profiles are **exclusive**: one openHAB serves one fixture tree, and the `dev`
@@ -341,6 +354,11 @@ is the only action with a driver requirement:
 - **The interactive state is a manual check.** The painted connection-mode
   indicator and the settings-menu "Connection mode" value have no trace field, so
   the scenarios capture them and list the review in `manual_checks`.
+- **A Wi-Fi step needs a Wi-Fi-safe sitemap.** Reaching Wi-Fi at all — this
+  action, `mode: wifi`, a Wi-Fi sync test or a command over Wi-Fi — means the
+  sitemap must stay below the simulator's lower Wi-Fi limit (~11 KiB), not just
+  the 12,288-byte BLE budget. See
+  [A scenario that touches Wi-Fi needs a Wi-Fi-safe sitemap](#a-scenario-that-touches-wi-fi-needs-a-wi-fi-safe-sitemap).
 
 The three scenarios are `extended/connection-ble-wifi`,
 `extended/connection-ble-offline` and `extended/connection-wifi-offline`; each

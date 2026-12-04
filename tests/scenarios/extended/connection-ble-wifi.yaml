@@ -25,6 +25,12 @@
 # observed to open before the guard landed; treat it as **not proven** until a
 # run logs an open for it.
 #
+# The sitemap is `garmin_e2e` (12,430 B over Wi-Fi), which is above the
+# simulator's Wi-Fi sync limit. That is safe here only because a BLE -> Wi-Fi
+# transition fetches nothing over Wi-Fi (the app does not poll in Wi-Fi mode);
+# a scenario that adds a Wi-Fi fetch or a command over Wi-Fi must use a
+# Wi-Fi-safe fixture instead. See tests/docs/fixture-limits.md (#298, #450).
+#
 # The painted mode indicator and the settings-menu "Connection mode" value are
 # visual: the harness has no text assertion, so they are captured for review and
 # listed in manual_checks. The mode change that feeds them is asserted.

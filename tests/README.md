@@ -639,8 +639,11 @@ in [docs/scenarios.md](docs/scenarios.md).
 `wifi-mode` and `offline-mode` render a _cached_ sitemap, so they must run after a
 BLE scenario has populated the device cache. Any `smoke/` scenario does that.
 The split `garmin_e2e` payload estimates 24,944 bytes, below the app's 81,920-byte
-storage-cache limit, so it remains cacheable; the network limit (16 KiB) is the
-tighter constraint. See [docs/fixture-limits.md](docs/fixture-limits.md).
+storage-cache limit, so it remains cacheable; the network limit is the tighter
+constraint. That limit is 16 KiB over BLE and lower still over Wi-Fi: the
+simulator rejects `garmin_e2e` (12,430 B) with -402 in Wi-Fi sync mode, which is
+a simulator bug rather than app behaviour, so a scenario that reaches Wi-Fi must
+use a Wi-Fi-safe sitemap. See [docs/fixture-limits.md](docs/fixture-limits.md).
 
 ## Fixtures
 

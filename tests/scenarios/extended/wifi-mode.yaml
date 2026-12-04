@@ -14,11 +14,13 @@
 #   "zero requests": the old zero-request assertion was only true because the
 #   launch cleared the cache, and it could not distinguish "renders from the
 #   cache" from "has not synced yet".
-# - The sitemap must fit Garmin's sync channel. With `garmin_e2e` (12,430 B of
-#   JSON) the sync request comes back as `-402`
+# - The sitemap must fit the simulator's Wi-Fi sync channel, which is smaller
+#   than both the 16 KiB BLE limit and the fixtures' 12,288-byte budget. With
+#   `garmin_e2e` (12,430 B of JSON) the sync request comes back as `-402`
 #   (`NETWORK_RESPONSE_TOO_LARGE`); with `garmin_localisation` (11,224 B) it
-#   succeeds. Both were measured on the pinned SDK, so this scenario uses the
-#   smaller sitemap; the exact boundary is somewhere between those two sizes.
+#   succeeds. That -402 is a simulator bug, present on both simulator builds and
+#   absent on hardware, so it is never an app finding (#298, #450); the measured
+#   table and the Wi-Fi-safe fixture rule are in tests/docs/fixture-limits.md.
 #
 # What is **not** provable here: the app never leaves the system sync view on
 # the simulator. After the successful sync there is no `VIEW;category=sitemap`
@@ -49,10 +51,16 @@ covers:
 manual_checks:
   - >-
     Rendering from the cached sitemap, item states not being refreshed, the
-    manual update action, the last-update timestamp, the Garmin sync views, a
-    failed sync and the lower -402 limit are not exercised. The app stays in the
-    system sync view on the simulator (#446), so the no-poll window is asserted
-    in that state and says nothing about the cached-sitemap behaviour.
+    manual update action, the last-update timestamp, the Garmin sync views and a
+    failed sync are not exercised. The app stays in the system sync view on the
+    simulator (#446), so the no-poll window is asserted in that state and says
+    nothing about the cached-sitemap behaviour.
+  - >-
+    The -402-over-Wi-Fi case is not exercised because the simulator rejects sync
+    responses that hardware accepts: a simulator bug present on both simulator
+    builds (#298, #450), not an untested app path. This scenario therefore uses
+    the Wi-Fi-safe `garmin_localisation` fixture; `garmin_e2e` returns -402 here
+    (tests/docs/fixture-limits.md).
 
 settings:
   sitemap_0: garmin_localisation
