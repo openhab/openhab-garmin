@@ -729,6 +729,35 @@ def test_a_paint_gate_restart_reapplies_the_scenario_faults(
     assert calls == [1]
 
 
+def test_the_paint_gate_skips_a_directly_shown_error_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """edge540's config error view differs from the glance by only ~1132 px.
+
+    The gate exists for the glance-to-app transition; an error view shown
+    directly is the documented state the scenario asserts, not a stall.
+    """
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    restarts: list = []
+    monkeypatch.setattr(driver, "_last_view_category", lambda: "error")
+    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+    driver._events = [
+        (0.0, "E2E:LANGUAGE;code=eng"),
+        (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
+        (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
+    ]
+
+    driver.wait_ready(0.1)
+
+    assert restarts == []
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert "error view" in log
+    assert "no glance-to-app transition" in log
+
+
 def test_the_paint_gate_fails_after_its_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -792,20 +821,34 @@ def test_the_paint_gate_measures_the_screen_against_the_prelaunch_glance(
     assert driver._app_painted() is True, "an unmeasurable screen is not restarted"
 
 
-def test_only_launch_time_failures_are_retried_by_the_paint_gate() -> None:
-    from e2e.sim.native import _launch_failure_is_retryable
+def test_the_paint_gate_surfaces_a_readiness_error_without_restarting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the not-painted stall is retried; a readiness error is a result.
 
-    assert _launch_failure_is_retryable(
-        DriverError("the app started with no connection mode: no E2E:CONNECTION")
+    The configuration-error scenarios legitimately never connect, and a
+    deterministic launch failure must not become four minutes of restarts.
+    """
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
     )
-    assert _launch_failure_is_retryable(
-        DriverError("monkeydo exited with code 0 during the launch sequence")
-    )
-    assert not _launch_failure_is_retryable(
-        DriverError(
-            "the app reported system language 'deu' but the scenario requested 'eng'"
+
+    def fail(self, timeout_s=0.0):  # noqa: ANN001
+        raise DriverError(
+            "the app started with no connection mode: no E2E:CONNECTION event"
         )
+
+    monkeypatch.setattr("e2e.sim.wine.WineSimulatorDriver.wait_ready", fail)
+    restarts: list = []
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(0.1)
+
+    assert "no connection mode" in str(error.value)
+    assert restarts == [], "a readiness error is surfaced, not retried"
 
 
 def test_pixel_dump_parsing_and_canvas_detection() -> None:

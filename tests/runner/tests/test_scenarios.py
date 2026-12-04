@@ -205,6 +205,21 @@ def test_unknown_top_level_key_is_rejected(tmp_path: Path) -> None:
     assert "unexpected" in str(error.value)
 
 
+def test_a_scenario_can_select_its_build_profile(tmp_path: Path) -> None:
+    """The config-error scenarios need the widget manifest (measured at #446)."""
+    assert (
+        load_scenario(_write(tmp_path, _with(build_profile="without-glance"))).build_profile
+        == "without-glance"
+    )
+    assert load_scenario(_write(tmp_path, _with())).build_profile is None
+
+
+def test_an_unknown_build_profile_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ScenarioError) as error:
+        load_scenario(_write(tmp_path, _with(build_profile="glance-ish")))
+    assert "build_profile" in str(error.value)
+
+
 def test_missing_required_key_is_rejected(tmp_path: Path) -> None:
     document = _with()
     del document["timeout_s"]

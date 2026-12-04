@@ -496,6 +496,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 if args.prg:
                     prg = Path(args.prg)
                 else:
+                    # A scenario that asserts a startup state reached before the
+                    # app connects can need the widget manifest; its own
+                    # `build_profile` wins over the run's.
+                    profile = scenario.build_profile or args.build_profile
                     # Properties are compiled in, so a PRG is only valid for the
                     # device, the build profile and the effective settings it was
                     # built with. The directory names exactly those inputs (and
@@ -505,7 +509,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                         artifacts / "build",
                         device.id,
                         settings=settings,
-                        profile=args.build_profile,
+                        profile=profile,
                     )
                     if key_dir not in built:
                         built_prg = build_prg(
@@ -516,7 +520,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                             jungle=_jungle_override(args),
                             developer_key=developer_key,
                             settings=settings,
-                            profile=args.build_profile,
+                            profile=profile,
                         )
                         print(f"jungle: {built_prg.jungle_note}")
                         print(f"profile: {built_prg.profile_note}")

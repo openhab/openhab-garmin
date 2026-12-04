@@ -2,14 +2,32 @@
 #
 # A restart is a period in which the sitemap polls fail and then succeed again
 # with the same sitemap. The runner has no way to stop and start the openHAB
-# container (the runner image has no Docker socket), so the outage window is
-# modelled with a finite shim fault: 20 failed 503 polls at the 250 ms interval,
-# then normal proxying. That is the app-observable part of the restart.
+# container (runner image has no Docker socket), so the outage window is
+# modelled with a finite shim fault, then normal proxying. That is the
+# app-observable part of the restart.
 #
-# The scenario asserts that the outage stays a temporary error (it is shorter
-# than the 10 s escalation window), that polling never stops, and that the app
-# returns to the sitemap without a restart. The container restart itself and a
-# changed sitemap after the return are explicit manual checks.
+# What this proves, and why it is built this way (measured at #446):
+#
+# - The faults are installed **after** one successful poll. The app classifies a
+#   failed poll by the age of the cached sitemap (`SitemapStore.isSitemapFresh`,
+#   `STATE_EXPIRATION_TIME` = 10 s), and the driver clears the app's storage
+#   before every launch - so at a cold start the very first failure is already
+#   "stale" and goes straight to critical. With the rule installed from the
+#   start, the `temporary` step could never pass, which is exactly what the
+#   suite reported before this change.
+# - The window is deliberately **longer** than the 10 s freshness limit, and no
+#   age offset is applied, so real elapsed time drives the transition: the first
+#   failures are temporary errors, and once the outage outlasts the freshness
+#   window the same failure escalates to the full-screen error view. That is the
+#   honest end state of a restart longer than the freshness window, and it is the
+#   only scenario that observes the temporary-to-critical transition on real
+#   elapsed time (`regression/http-503-recovery` forces fresh,
+#   `extended/escalation-window` forces stale).
+# - A restart that returns inside the freshness window stays temporary and is
+#   `regression/http-503-recovery`'s subject, not this one's.
+#
+# The scenario then asserts that polling continues through the outage and that
+# the app returns to the sitemap by itself once the shim proxies again.
 
 name: openhab-restart
 description: The app survives an openHAB outage window and returns to the sitemap.
@@ -41,25 +59,43 @@ manual_checks:
   - >-
     Restart while the app is in Wi-Fi or offline mode, during startup, or while
     a command is in flight is not exercised.
-
-shim:
-  rules:
-    - name: restart-window
-      match:
-        method: GET
-        path_prefix: /rest/sitemaps/garmin_e2e
-      times: 20
-      response:
-        status: 503
-        body: Service Unavailable
+  - >-
+    The temporary-to-critical transition is driven by real elapsed time against
+    the 10 s freshness limit, so the outage window is sized with margin (60
+    failed polls, far more than 10 s at the 250 ms poll interval) rather than
+    pinned to an exact duration. Whether a restart of a specific length crosses
+    the limit at the same point on a device is not measured.
 
 steps:
   - action: launch
 
-  # 20 failures at 250 ms is about 5 s: long enough to be a real outage, short
-  # enough to stay below the 10 s critical escalation threshold.
+  # Warm-up: one successful poll so the app holds a fresh sitemap. Without it
+  # the first failure of a cold start is already critical (no cached sitemap).
   - action: wait_for_event
-    description: Polls during the restart window are temporary errors.
+    description: The fault-free first poll cached the sitemap.
+    event: SITEMAP
+    fields:
+      result: success
+    timeout_ms: 60000
+
+  - action: reset_shim
+
+  - action: install_faults
+    description: >-
+      The outage window: every sitemap poll is answered with 503, long enough
+      to outlast the 10 s freshness limit.
+    rules:
+      - name: restart-window
+        match:
+          method: GET
+          path_prefix: /rest/sitemaps/garmin_e2e
+        times: 60
+        response:
+          status: 503
+          body: Service Unavailable
+
+  - action: wait_for_event
+    description: Polls at the start of the outage are temporary errors.
     event: ERROR
     fields:
       kind: temporary
@@ -68,11 +104,33 @@ steps:
   - action: screenshot
     name: restart-outage
 
-  # Polling must continue and the next poll after the window must succeed.
+  # No age offset: the classification moves because the outage outlasts the
+  # freshness window in real time.
+  - action: wait_for_event
+    description: >-
+      Once the outage outlasts the 10 s freshness limit, the same failure is a
+      critical error.
+    event: ERROR
+    fields:
+      kind: critical
+    timeout_ms: 60000
+
+  - action: screenshot
+    name: restart-critical
+
+  # Polling continues through the outage, so the whole fault window is consumed
+  # and the next poll reaches openHAB again.
   - action: wait_for_request
     method: GET
     path_prefix: /rest/sitemaps/garmin_e2e
-    min_count: 25
+    min_count: 61
+    timeout_ms: 120000
+
+  - action: wait_for_event
+    description: A poll after the outage window succeeds and the app recovers.
+    event: SITEMAP
+    fields:
+      result: success
     timeout_ms: 60000
 
   - action: assert
@@ -89,7 +147,3 @@ steps:
   - action: assert
     description: The app returns to the sitemap without a restart of its own.
     no_error_view: true
-
-  - action: assert
-    description: The outage window never escalated to the full-screen error view.
-    never_error_view: true

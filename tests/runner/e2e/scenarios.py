@@ -53,6 +53,7 @@ import yaml
 from shim.faults import ShimScriptError, parse_script
 
 from .assertions import DEFAULT_MAX_DIFF_RATIO
+from .build import PROFILES
 from .config import SCENARIO_DIR, ConfigError, load_devices
 from .scope import find_unknown_ids, load_scope
 from .settings import ALL_PROPERTIES
@@ -799,6 +800,12 @@ class Scenario:
     steps: Tuple[Step, ...]
     source: Path
     settings: Mapping[str, Any] = field(default_factory=dict)
+    #: The build profile this scenario needs, or ``None`` for the run's. A
+    #: scenario that asserts a startup state reached before the app connects
+    #: needs the widget manifest: with the ``watch-app`` manifest the simulator
+    #: exits that app before it renders (measured at #446 on the
+    #: `localisation-error-config-url*` rounds).
+    build_profile: Optional[str] = None
     shim_rules: Tuple[Mapping[str, Any], ...] = field(default_factory=tuple)
     notes: str = ""
     covers: Tuple[str, ...] = field(default_factory=tuple)
@@ -900,7 +907,7 @@ def load_scenarios(path: Path, known_devices: Optional[Sequence[str]] = None) ->
         mapping,
         {"name", "description", "tier", "suite", "device", "mode", "fixture",
          "openhab", "language", "languages", "timeout_s", "steps", "settings",
-         "shim", "notes", "covers", "manual_checks"},
+         "build_profile", "shim", "notes", "covers", "manual_checks"},
         str(path),
     )
 
@@ -966,6 +973,13 @@ def load_scenarios(path: Path, known_devices: Optional[Sequence[str]] = None) ->
         source=path,
         settings=({} if "settings" not in mapping
                   else _parse_settings(mapping["settings"], f"{path}: settings")),
+        build_profile=(
+            None
+            if "build_profile" not in mapping
+            else _enum(
+                mapping["build_profile"], f"{path}: build_profile", PROFILES
+            )
+        ),
         shim_rules=rules,
         notes=("" if "notes" not in mapping
                else _string(mapping["notes"], f"{path}: notes")),

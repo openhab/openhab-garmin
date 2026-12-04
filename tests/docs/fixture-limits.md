@@ -48,6 +48,34 @@ the network limit for these fixtures, not tighter: the 11,113-byte
 payload estimated 30,872 bytes, both cacheable. The network limit is what binds
 first.
 
+## The Wi-Fi sync channel is smaller than 16 KiB
+
+A sitemap fetched inside Garmin's Wi-Fi **sync** mode (`Communications.startSync`
+/ `startSync2`) does not go through the same channel as a normal BLE request, and
+its limit is lower. Measured at #446 by running `extended/wifi-mode` with two
+sitemaps on the pinned SDK, everything else identical:
+
+| Sitemap | REST body | Result in `mode: wifi` |
+| --- | ---: | --- |
+| `garmin_localisation` | 11,224 B | `E2E:SITEMAP;result=success;code=200` |
+| `garmin_e2e` | 12,430 B | `E2E:SITEMAP;result=error;code=-402` (`bytes=-`) |
+
+Only these two points were measured, so the boundary is somewhere between them;
+it is **not** known to be 12,288 (the authoring budget is unrelated arithmetic).
+What follows from the measurement: a scenario that launches in `mode: wifi` must
+use a sitemap below ~11 KiB, or it measures the -402 path instead of the sync.
+`extended/wifi-mode` therefore uses `garmin_localisation`, and the -402 path
+itself stays unexercised (see `tests/docs/coverage.md`).
+
+The same runs showed a second, separate limitation: after a successful Wi-Fi sync
+the app never leaves the platform's `SystemSyncView` on the simulator - no
+`VIEW;category=sitemap` and no sitemap poll for at least 60 s, because
+`SitemapRequest.beginSync()` suspends the poll loop and only `endSync()` resumes
+it. Whether that is the simulator never ending the sync or the app not finishing
+it is not determined here. It is why the documented "renders from the cached
+sitemap and does not poll" behaviour cannot be machine-asserted on this harness.
+
+
 ## Fixture rule
 
 - A normal fixture's `GET /rest/sitemaps/<name>` body must be **at most
