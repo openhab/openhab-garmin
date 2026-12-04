@@ -45,6 +45,15 @@ from .trace import EventMatch, TraceEvent, TraceLog, parse_lines
 
 Log = Callable[[str], None]
 
+#: How long a press waits for the view on screen to report ``E2E:FOCUS`` before
+#: the step fails. Measured at `c6f9fe1`: the platform reports ``E2E:VIEW`` for
+#: HomepageMenu before ``E2E:FOCUS``, and a press issued in between was consumed
+#: while the menu was still being built (`press ENTER ... no input from 2
+#: presses`, twice). A view that reports neither provenance of focus is a defect
+#: the step must name, not press past.
+FOCUS_GATE_TIMEOUT_S = 10.0
+FOCUS_GATE_INTERVAL_S = 0.1
+
 
 @dataclass
 class _Context:
@@ -513,13 +522,80 @@ class ScenarioRunner:
         )
         return "\n".join(lines)
 
+    def _wait_for_interactive(
+        self, context: "_Context", button: Button
+    ) -> Optional[TraceEvent]:
+        """Wait until the view on screen has reported focus, so a press can land.
+
+        ``wait_for_view`` returns on the ``E2E:VIEW`` line, and that line means
+        "the view was constructed", not that it is painted or takes input. The
+        platform reports the latter with ``E2E:FOCUS``; a press issued in between
+        is consumed while the menu is still being built (measured at `c6f9fe1`:
+        ``press ENTER x1: the app reported no input from 2 presses`` on two
+        consecutive attempts, with the FOCUS line arriving after both).
+
+        Both provenances are accepted: ``source=platform`` is the observation,
+        and ``source=baseline`` is the app's own documented fallback for a device
+        whose ``isFocused()`` is dormant. The harness must never invent one, so a
+        view that reports neither within the timeout fails the press instead of
+        pressing blind.
+
+        An error view has no menu to focus; a press there is the scenario's own
+        probe, so it is allowed and the log says so. A driver with no console
+        event stream (or ``--skip-events``) keeps its previous path unchanged.
+        """
+        if context.trace is None or getattr(context, "skip_events", False):
+            return None
+        if not getattr(context.driver, "supports_events", False):
+            return None
+        trace = context.trace
+        budget = (
+            context.remaining()
+            if callable(getattr(context, "remaining", None))
+            else FOCUS_GATE_TIMEOUT_S
+        )
+        timeout_s = min(FOCUS_GATE_TIMEOUT_S, budget)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            trace.poll()
+            view = trace.current_view_event()
+            if view is not None:
+                if view.get("category") == "error":
+                    self.log(
+                        f"press {button.value}: the current view is an error view, "
+                        "which has no menu to focus; pressing without a focus gate"
+                    )
+                    return None
+                focus = trace.current_focus_event(view.get("view"))
+                if focus is not None and focus.get("depth") == view.get("depth"):
+                    return focus
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(FOCUS_GATE_INTERVAL_S)
+        shown = view.describe() if view is not None else "no VIEW event at all"
+        raise AssertionFailure(
+            f"press {button.value}: the app has not reported E2E:FOCUS for the "
+            f"view on screen within {timeout_s:.1f}s, so the menu cannot be shown "
+            f"to accept input yet ({shown}).\n"
+            "  E2E:VIEW means the view was constructed; only a FOCUS event proves "
+            "the menu is interactive, and a press now would be consumed while the "
+            "menu is still being built.\n"
+            + self._focus_history(
+                context, view.get("view") if view is not None else None
+            )
+        )
+
     def _do_press(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         button = Button(step.get("button"))
         count = step.get("count", 1)
         expect = step.get("expect")
         if expect is None:
+            focus = self._wait_for_interactive(context, button)
             context.driver.press(button, count)
-            return PASSED, f"{button.value} x{count}", []
+            detail = f"{button.value} x{count}"
+            if focus is not None:
+                detail += f" after {focus.describe()}"
+            return PASSED, detail, []
         if context.dry_run:
             return SKIPPED, f"would require {expect!r} from {button.value} x{count}", []
         measured = getattr(context.driver, "press_measured", None)
@@ -532,6 +608,7 @@ class ScenarioRunner:
                 "scenario on the wine driver, or drop the expectation."
             )
         timeout_s = step.get("timeout_ms", 4000) / 1000.0
+        focus = self._wait_for_interactive(context, button)
         # A press that must not do anything is not re-issued: a repeat could only
         # add evidence the scenario does not want.
         result = measured(
@@ -570,7 +647,10 @@ class ScenarioRunner:
                 f"press {button.value} x{count} had an effect, but the scenario "
                 f"requires none: {result.describe()}"
             )
-        return PASSED, result.describe(), []
+        detail = result.describe()
+        if focus is not None:
+            detail += f" after {focus.describe()}"
+        return PASSED, detail, []
 
     def _input_diagnostics(self, context: "_Context") -> str:
         """What the driver can add when a press reached nothing.

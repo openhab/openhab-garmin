@@ -1221,3 +1221,162 @@ def test_a_press_with_no_app_input_names_how_many_presses_were_ignored() -> None
     assert "no input from 2 presses" in message
     assert "attempt 2" in message
     assert "keyboard" in message
+
+
+# ---------------------------------------------------------------------------
+# a press waits for the view to take input, not just to exist
+# ---------------------------------------------------------------------------
+
+FOCUS_HOMEPAGE = (
+    "E2E:FOCUS;view=HomepageMenu;depth=1;index=0;kind=Frame;label=Widgets;"
+    "source=platform"
+)
+ERROR_VIEW = "E2E:VIEW;category=error;view=ErrorView;depth=1"
+
+
+def _press_context(driver, *, remaining=2.0):
+    from e2e.trace import TraceLog
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = driver
+    context.dry_run = False
+    context.skip_events = False
+    context.remaining = lambda: remaining
+    context.trace = TraceLog(driver.events)
+    return context
+
+
+def _input_press_result(button):
+    from e2e.sim.wine import PressResult
+
+    return PressResult(
+        button=button.value,
+        mechanism="keyboard",
+        detail="keysym Return",
+        effect="view",
+        strong=True,
+        settled=True,
+    )
+
+
+def test_a_press_waits_for_focus_before_it_is_issued() -> None:
+    """Measured at `c6f9fe1`: VIEW arrives before the platform's FOCUS.
+
+    A press issued in that window is consumed while the menu is still being
+    built, and both attempts report "no input". The step must wait for the
+    FOCUS instead of pressing.
+    """
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+    state = {"polls": 0}
+    presses: List[tuple] = []
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def events(self):
+            state["polls"] += 1
+            lines = [MENU]
+            if state["polls"] >= 3:
+                lines.append(FOCUS_HOMEPAGE)
+            return lines
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            assert state["polls"] >= 3, "the press must not be issued before FOCUS"
+            presses.append((button.value, count, retries))
+            return _input_press_result(button)
+
+    status, message, _artifacts = runner._do_press(
+        _focus_step(button="ENTER", expect="input"), _press_context(_Driver())
+    )
+
+    assert status == "passed"
+    assert presses == [("ENTER", 1, 1)], "one press, re-issued once if unacknowledged"
+    assert "FOCUS" in message and "Widgets" in message
+
+
+def test_a_press_after_focus_adds_no_extra_keystroke() -> None:
+    """With the FOCUS already reported, the gate polls once and presses once."""
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+    state = {"polls": 0}
+    presses: List[tuple] = []
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def events(self):
+            state["polls"] += 1
+            return [MENU, FOCUS_HOMEPAGE]
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            presses.append((button.value, count, retries))
+            return _input_press_result(button)
+
+    runner._do_press(
+        _focus_step(button="ENTER", expect="input"), _press_context(_Driver())
+    )
+
+    assert presses == [("ENTER", 1, 1)], presses
+    assert state["polls"] < 5, "the gate must not keep polling once focus is known"
+
+
+def test_a_press_without_focus_fails_before_pressing() -> None:
+    """No FOCUS means the menu is not interactive; pressing would be blind."""
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+    presses: List[tuple] = []
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def events(self):
+            return [MENU]
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            presses.append((button.value, count, retries))
+            return _input_press_result(button)
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(
+            _focus_step(button="ENTER", expect="input"),
+            _press_context(_Driver(), remaining=0.05),
+        )
+
+    message = str(error.value)
+    assert presses == [], "no press may be issued without a FOCUS event"
+    assert "E2E:FOCUS" in message
+    assert "constructed" in message
+    assert "HomepageMenu" in message
+
+
+def test_an_error_view_is_pressed_without_a_focus_gate() -> None:
+    """An error view has no menu; offline scenarios still probe it."""
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    messages: List[str] = []
+    runner.log = messages.append
+    presses: List[tuple] = []
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def events(self):
+            return [ERROR_VIEW]
+
+        def press(self, button, count):
+            presses.append((button.value, count))
+
+    status, _message, _artifacts = runner._do_press(
+        _focus_step(button="ENTER"), _press_context(_Driver())
+    )
+
+    assert status == "passed"
+    assert presses == [("ENTER", 1)]
+    assert any("no menu to focus" in message for message in messages)

@@ -25,6 +25,13 @@ from e2e.trace import TraceLog
 STARTUP_BLE = ("E2E:LANGUAGE;code=eng", "E2E:CONNECTION;mode=BLE")
 STARTUP_WIFI = STARTUP_BLE + ("E2E:CONNECTION;mode=WIFI",)
 
+#: A press is gated on the view taking input, so a test that exercises a press
+#: must provide the FOCUS event as well as the VIEW line.
+PRESSABLE = (
+    "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=1",
+    "E2E:FOCUS;view=HomepageMenu;depth=1;index=0;kind=Frame;label=Widgets;source=platform",
+)
+
 
 class _MenuDriver:
     """A driver with the menu capability and an editable console stream."""
@@ -181,7 +188,7 @@ def test_a_failed_input_press_includes_the_driver_diagnostics(tmp_path: Path) ->
         def input_diagnostics(self) -> str:
             return "  input: viewable window(s) besides the simulator: [42]"
 
-    driver = _DiagnosingDriver(STARTUP_BLE)
+    driver = _DiagnosingDriver(STARTUP_BLE + PRESSABLE)
     context = _context(tmp_path, driver)
     step = parse_steps(
         [
@@ -208,7 +215,7 @@ def test_a_driver_without_diagnostics_still_fails_cleanly(tmp_path: Path) -> Non
                 },
             )()
 
-    driver = _PlainDriver(STARTUP_BLE)
+    driver = _PlainDriver(STARTUP_BLE + PRESSABLE)
     step = parse_steps(
         [
             {"action": "launch"},
