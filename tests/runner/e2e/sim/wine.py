@@ -1614,6 +1614,15 @@ class WineSimulatorDriver(SimulatorDriver):
     #: Readiness waits this long for the app's first ``E2E:SITEMAP``. A test sets it
     #: to 0 and drives the wait itself; see ``_wait_for_first_poll``.
     first_poll_timeout_s: float = FIRST_POLL_TIMEOUT_S
+    #: Page-downs before select. Wine's build drops the first key event a focused
+    #: window receives, so two are sent and the drop consumes the first. A driver
+    #: that consumes the drop itself sends the measured count instead.
+    launch_downs: int = LAUNCH_DOWNS
+    #: Seconds the app must have been running before the first launch key. Wine
+    #: keeps the guest's 50 s; the native driver lowers it because the primer
+    #: makes input deterministic and the glance is interactive within ~15 s
+    #: (measured at #446: five runs with a 20 s dwell opened on retry 1).
+    launch_dwell_s: float = LAUNCH_DWELL_S
 
     def __init__(
         self,
@@ -2143,25 +2152,23 @@ class WineSimulatorDriver(SimulatorDriver):
     def launch(self, timeout_s: float = DEFAULT_LAUNCH_TIMEOUT) -> bool:
         """Open the app from the glance by retrying until the app responds.
 
-        The sequence is *page down, then select* (two page-downs), with every key
-        sent after re-taking focus and a 2 s gap. The guest then measured that
-        input delivery itself is **nondeterministic**: the same command, same PRG,
-        same container and same focus alternated between working and doing
-        nothing, roughly one run in two, and the successful ones took anywhere
-        between one and several minutes after launch. The variant did not matter.
+        The sequence is *page down, then select*, with every key sent after
+        re-taking focus and a 2 s gap. The retry loop is a safety net, not the
+        mechanism: the native build's real first-input defect is measured and
+        fixed in that driver (a focused window drops the first key event; the
+        native driver consumes it with a primer), and the loop remains for a
+        genuinely unresponsive run.
 
-        So this is a retry loop, not a one-shot sequence: after the settle it
-        sends one sequence, waits ``LAUNCH_RESPONSE_WAIT_S`` for
-        ``E2E:CONNECTION`` or a non-glance view, and repeats every
-        ``LAUNCH_RETRY_INTERVAL_S`` until ``LAUNCH_RETRY_BUDGET_S`` or the
-        deadline. Variants cycle — the declared hit areas, keyboard taps,
-        keydown/keyup, and a held mouse button — because they are cheap
-        alternatives and any of them may be the one that lands.
+        After the settle it sends one sequence, waits
+        ``LAUNCH_RESPONSE_WAIT_S`` for ``E2E:CONNECTION`` or a non-glance view,
+        and repeats every ``LAUNCH_RETRY_INTERVAL_S`` until
+        ``LAUNCH_RETRY_BUDGET_S`` or the deadline. Variants cycle — keyboard
+        taps and keydown/keyup; the native driver drops the mouse variants
+        because a held MENU from one opens a menu over the glance.
 
         Every retry logs its index, elapsed time, variant, the ``E2E:CONNECTION``
-        state and the view, so the flakiness is data in the log rather than a
-        bug hunt. Success is ``E2E:CONNECTION`` or a view whose category is not
-        ``glance``, or an ``ERRORVIEW``.
+        state and the view. Success is ``E2E:CONNECTION`` or a view whose
+        category is not ``glance``, or an ``ERRORVIEW``.
         """
         deadline = time.monotonic() + max(1.0, timeout_s)
         parsed = parse_lines(self.events())
@@ -2178,7 +2185,6 @@ class WineSimulatorDriver(SimulatorDriver):
             "retried until the app responds"
         )
         self._settle_before_launch(deadline)
-        self._probe_selection(deadline)
         plans: List[Tuple[str, str, Optional[str], Optional[str]]] = self._launch_plans(
             device
         )
@@ -2236,56 +2242,32 @@ class WineSimulatorDriver(SimulatorDriver):
             f"the launch sequence left the app on the glance page after "
             f"{retry} retr{'y' if retry == 1 else 'ies'} over "
             f"{retry_budget:g}s. Every retry above records the variant, the "
-            "focus, the view and the connection state. The guest measured this "
-            "as nondeterministic rather than wrong: the same command works on "
-            "one run and not the next."
+            "focus, the view and the connection state. Read those lines: a "
+            "delivered page-down moves the glance selection, so a retry that "
+            "changed nothing at all did not reach the app."
         )
         return False
 
-    def _probe_selection(self, deadline: float) -> None:
-        """One page down, then measure whether the glance selection moved.
+    def _prime_key_delivery(self, window: str) -> None:
+        """Consume the key event a toolkit drops after a focus change.
 
-        If a single `Down` sometimes moves the highlight and sometimes does not,
-        the simulator is intermittently ignoring input and the retry loop is the
-        right answer. Cheap, and it makes that visible in the log.
+        Wine's build is not measured to need this, so it is a no-op; the native
+        driver overrides it with the measured primer.
         """
-        if not self.supports_screenshots or time.monotonic() >= deadline:
-            return
-        region = self.screen_region()
-        if region is None:
-            return
-        before = self.artifact_dir / "launch-probe-before.png"
-        after = self.artifact_dir / "launch-probe-after.png"
-        try:
-            self.screenshot(before)
-            self.press(Button.DOWN, 1)
-            time.sleep(1.0)
-            self.screenshot(after)
-            difference = self.region_pixel_difference(before, after, region)
-        except (DriverError, OSError) as error:
-            self._record(f"note: selection probe skipped ({error})")
-            return
-        changed = int(difference or 0)
-        elapsed = time.monotonic() - (self._app_started_at or time.monotonic())
-        verdict = (
-            "the glance selection moved"
-            if changed > 0
-            else "no visible change, which can happen while the simulator is "
-            "still starting"
-        )
-        self._record(
-            f"selection probe at {elapsed:.1f}s since app start: one page down "
-            f"changed the screen by {changed}px — {verdict}. This is an early "
-            "signal only; the launch retries below decide whether input lands."
-        )
 
     def _launch_down_count(self) -> int:
-        """How many page-downs the launch sequence sends (measured: 2)."""
+        """How many page-downs the launch sequence sends.
+
+        ``LAUNCH_DOWNS`` is what the Wine build needs (its focused window drops
+        the first key event, so two are sent and one is consumed). A driver that
+        consumes the drop itself overrides ``launch_downs`` with the measured
+        count, which is one.
+        """
         raw = os.environ.get(ENV_LAUNCH_DOWNS, "").strip()
         try:
-            value = int(raw) if raw else LAUNCH_DOWNS
+            value = int(raw) if raw else self.launch_downs
         except ValueError:
-            value = LAUNCH_DOWNS
+            value = self.launch_downs
         return max(1, min(5, value))
 
     def _settle_before_launch(self, deadline: float) -> None:
@@ -2300,7 +2282,9 @@ class WineSimulatorDriver(SimulatorDriver):
         bounded by ``LAUNCH_SETTLE_MAX_S`` and the launch deadline. Both limits
         and the dwell have environment overrides.
         """
-        dwell = self._seconds_from_env(ENV_LAUNCH_DWELL, LAUNCH_DWELL_S, 0.0, 120.0)
+        dwell = self._seconds_from_env(
+            ENV_LAUNCH_DWELL, self.launch_dwell_s, 0.0, 120.0
+        )
         maximum = self._seconds_from_env(
             ENV_LAUNCH_SETTLE, LAUNCH_SETTLE_MAX_S, 0.0, 180.0
         )
@@ -2353,6 +2337,9 @@ class WineSimulatorDriver(SimulatorDriver):
         while time.monotonic() + LAUNCH_STABLE_INTERVAL_S <= deadline:
             try:
                 self.screenshot(first)
+                # Keep the pre-launch screen: it is the glance, and a launch that
+                # never paints the app leaves the screen on it.
+                self._prelaunch_screenshot = first
                 time.sleep(LAUNCH_STABLE_INTERVAL_S)
                 self.screenshot(second)
                 measured = difference(first, second)
@@ -3040,6 +3027,11 @@ class WineSimulatorDriver(SimulatorDriver):
             )
         window = self._require_window()
         self._focus_window(window)
+        # Measured on the native build: a window that has just gained focus
+        # drops the *first* key event it receives, whatever the mechanism. The
+        # native driver consumes that event with an unmapped primer here, before
+        # the real key, so a press's first key is delivered deterministically.
+        self._prime_key_delivery(window)
 
         override = os.environ.get(f"{ENV_KEY_PREFIX}{button.value}")
         if override:

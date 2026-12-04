@@ -85,25 +85,57 @@ reason instead of claiming a transition.
 Recorded in #428: the migration is decided and the code follows it, but the input
 reliability below is still open (#446).
 
-### Measured reliability (read this before trusting a green run)
+### Measured input reliability
 
-The native driver is the CLI default, but it is **not proven reliable**. At
-`1e9c1e1` the full regression suite passed **8/8 once**; repeated runs at the same
-head then lost the **first press or the launch** in about **one run in three**
-(`no E2E:CONNECTION` at step 0 after 66 s, or `press ... no input from 2 presses`).
-Every harness-side mechanism proposed for it has been measured and excluded: the
-blink transition (#447 - the flag was confirmed in the compiled override and the
-failure persisted), select handling (DOWN is dropped the same way), X focus and
-`_NET_ACTIVE_WINDOW` (`getwindowfocus` is the toplevel and the pointer is inside),
-the openbox syntax-error dialog (fixed and gone, flake persists), the re-focus
-retry (reverted), and a button-1 click at the canvas centre (measured: no key
-followed it). The input loss is in the native simulator and affects launch and
-press alike; see #446, which is the blocking question for the migration. **A green
-run is a sample, not a rate - do not read it as "native is ready".**
+The native driver is the CLI default and its input path is now deterministic.
+#446 measured three defects, all below the harness:
+
+1. **The first key after a focus change is dropped.** A simulator window that has
+   just gained focus ignores the **first** key event it receives, whatever the
+   mechanism. In a 16-run lab (two repeats of eight forms) `activate; Down;
+   Return` left the app on the glance while `activate; F13; Down; Return` opened
+   it; the drop survives a 3 s wait and a second activation does not re-arm it.
+   The driver consumes it with an unmapped `F13` tap before the first key after a
+   focus change (`_prime_key_delivery`). `F13` is unmapped in the Xvfb keymap;
+   `xdotool` sends it through a temporary keycode remap, and the server map is
+   restored (read back at failure: `F13=0`).
+
+2. **The launch sequence was one page-down too long.** Measured from the glance,
+   the sequence is `Down` then `Return`; `Down, Down, Return` lands on a
+   different carousel item and stays. The old count of two only worked because
+   defect 1 silently removed the first key. With the primer the count is the
+   measured one (`launch_downs = 1` for native; Wine keeps two, because it does
+   not prime). The launch opened on retry 1 in every run after this change; it
+   previously failed retry 1 every time and needed the tap retry.
+
+3. **The simulator sometimes never paints the app after the glance-to-app
+   transition.** In roughly one run in four the app reports `E2E:CONNECTION` and
+   a sitemap view, polls the sitemap, and emits `E2E:FOCUS`, but the display
+   stays on the glance: the post-launch screen matches the pre-launch glance at
+   749 px, against 4244-5890 px when the app paints. In that state no key reaches
+   the app and the simulator's own `alt+s` menu does not open. The driver
+   measured, at failure: X focus and `_NET_ACTIVE_WINDOW` are the simulator, no
+   key is down (`XQueryKeymap`), no keyboard grab is held (`XGrabKeyboard`
+   succeeds), the server keymap is unchanged, and a forced focus transition, a
+   window resize, a window move, a re-map and a window-manager restart all leave
+   the screen unchanged. Only a new simulator process paints.
+
+   So `wait_ready` runs a **paint gate**: it compares the post-launch screen with
+   the pre-launch glance and restarts the simulator and the app when the app was
+   not painted (`NATIVE_PAINT_GATE_ATTEMPTS = 3`). It also restarts a launch that
+   never reached the app (`monkeydo` exits, or no `E2E:CONNECTION`), which is the
+   same defect seen from the other side. `E2E_NATIVE_PAINT_GATE=0` disables it
+   for measurement.
+
+   Counts in a clean container (no concurrent runs): 3/3 scenarios passed with
+   the gate; one needed two launch restarts and one needed two paint restarts.
+   The attempt budget covers a per-process stall, not a machine that is stalled
+   for every process at once; when that happens the run fails with the message
+   above and the `paint-gate-*.png` captures.
 
 | | `native` | `wine` |
 | --- | --- | --- |
-| status | **CLI default; reliability open (see above)** | retired as the default; selectable on a 24.04 runner |
+| status | **CLI default; the three #446 defects are measured and handled as above** | retired as the default; selectable on a 24.04 runner |
 | runner base | Ubuntu **22.04** (needs `webkit2gtk-4.0`, which 24.04 dropped) | Ubuntu **24.04** (where `native` cannot run) |
 | connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
 | on this image | works | `--driver wine` exits 2 by design |
@@ -238,7 +270,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `prepare` | implemented | Validates the external tools and copies the PRG. Runs before anything touches Wine. |
 | `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
 | `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
-| `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
+| `launch` | implemented, retries until the app responds | Page down, then select, with `windowfocus` before every key, an unmapped primer key after a focus change (native), a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Native sends **one** page-down (`launch_downs = 1`); Wine sends two because it does not prime and its window drops the first key. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
 | `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
@@ -1006,6 +1038,52 @@ the **simulator's own accelerators**, so sending them would open the simulator's
 instead of pressing the watch's button. A control with no keysym keeps the corrected click,
 and the click is measured like any other press - a click that the app ignores still fails
 the step.
+
+### The first key after a focus change is dropped (measured)
+
+A simulator window that has just gained focus ignores the **first** key event it receives.
+Measured in a 16-run lab at #446 (two repeats of eight forms, each on a fresh simulator
+and app):
+
+| form | outcome |
+| --- | --- |
+| `activate; Down; Return` | stays on the glance: the `Down` was dropped |
+| `activate; F13; Down; Return` | opens: `F13` consumed the drop |
+| `activate; Down; Down; Return` | opens: the drop removed one, so one page-down landed |
+| `activate; F13; Down; Down; Return` | stays: two page-downs is the wrong sequence |
+| `activate; F13; wait 3 s; Down; Return` | opens: the drop is not a timing race |
+| `activate; F13; Return` | stays: the primer itself opens nothing |
+
+The native driver consumes the drop with an unmapped `F13` tap before the first key after a
+focus change (`_prime_key_delivery`). `F13` is not in the Xvfb keymap, so `xdotool` sends it
+through a temporary keycode remap and restores the server map afterwards; the map was read
+back at failure to confirm it (`F13=0`).
+
+The drop is also why the launch used to send two page-downs: the first was always dropped,
+so two arrived as one. With the primer the launch sends the measured **one** page-down, so
+a press that does arrive is never a repetition of an earlier one.
+
+### The glance-to-app transition sometimes never paints (measured)
+
+In about one run in four the app opens - `E2E:CONNECTION`, a sitemap view, `E2E:FOCUS`, and
+a steady stream of sitemap polls - while the display stays on the glance. The post-launch
+screen then matches the pre-launch glance at **749 px**, against **4244-5890 px** when the
+app paints, and no key reaches the app: the simulator's own `alt+s` menu does not open
+either. At failure the driver measured X focus and `_NET_ACTIVE_WINDOW` on the simulator, no
+key down (`XQueryKeymap`), no keyboard grab (`XGrabKeyboard` succeeds), an unchanged server
+keymap, and no change from a forced focus transition, a resize, a window move, a re-map or a
+window-manager restart. Only a new simulator process paints.
+
+`wait_ready` therefore runs a paint gate: it compares the post-launch screen with the
+pre-launch glance (and rejects a blank window, which has 2 colours) and restarts the
+simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (3). The
+same restart covers a launch that never reaches the app (`monkeydo` exits, or no
+`E2E:CONNECTION`). `E2E_NATIVE_PAINT_GATE=0` disables it for measurement.
+
+A run must not be diagnosed while another run is using the same container: a second
+simulator holds port 1234 and the app can connect to the wrong one, which looks exactly
+like this stall. The gate restarts the simulator, not the machine, so it covers a stall
+that is per process; a machine-wide stall fails the run with the captures attached.
 
 The two builds are not interchangeable here, so the keysym set lives per driver
 (`_proven_keysym`): the native driver widens it, Wine's keeps its two, and neither claims a

@@ -80,6 +80,7 @@ from .wine import (
     ENV_KEY_PREFIX,
     KEY_HOLD_S,
     MODE_INI_VALUES,
+    PIXEL_CHANGE_THRESHOLD,
     PROVEN_KEYSYMS,
     ScreenRect,
     WineSimulatorDriver,
@@ -221,6 +222,56 @@ DEFAULT_CLICK_WINDOW = "top"
 #: ``canvas-click-focus-only`` case for that proof; until it passes, this switch
 #: is an experiment, not a default.
 ENV_NATIVE_FOCUS_CLICK = "E2E_NATIVE_FOCUS_CLICK"
+
+#: The unmapped keysym the driver taps to consume the key event the simulator
+#: drops after its window gains focus. F13 is the conventional spare key: it has
+#: no device binding and no simulator accelerator, and the measured contract
+#: (`smoke/input-delivery-first-press` and the lab at #446) is that a tap of it
+#: changes nothing and opens nothing.
+NATIVE_PRIME_KEYSYM = "F13"
+
+#: Measurement switch: ``1`` disables the primer so the same head can be run with
+#: and without it. The primer is the default because the drop is measured and
+#: deterministic (see ``_prime_key_delivery``).
+ENV_NATIVE_NO_PRIME = "E2E_NATIVE_NO_PRIME"
+
+#: Measurement switch: the keysym the primer taps. The default is the canonical
+#: spare key; an override exists because an unmapped keysym is sent by a
+#: temporary keycode remap, and a build whose toolkit caches the keymap may need
+#: a mapped one instead.
+ENV_NATIVE_PRIME_KEYSYM = "E2E_NATIVE_PRIME_KEYSYM"
+
+#: How many fresh simulator starts the paint gate allows before it fails. The
+#: stall is a per-process condition, measured in roughly two runs in five, so a
+#: restart is the retry. Six attempts leave about one run in two hundred, and the
+#: native driver's 20 s dwell keeps that inside the launch step's 300 s budget.
+NATIVE_PAINT_GATE_ATTEMPTS = 6
+
+#: Measurement switch: ``0`` disables the paint gate so the same head can be run
+#: with and without it. The gate is on by default because the stall is measured
+#: and the restart is the only recovery that works.
+ENV_NATIVE_PAINT_GATE = "E2E_NATIVE_PAINT_GATE"
+
+#: A screen with this few colours is blank (a painted view has thousands; the
+#: simulator's blank window has 2). Blank is a third post-launch state, next to
+#: "painted" and "still the glance", and it is equally unusable.
+NATIVE_BLANK_SCREEN_COLOURS = 10
+
+
+def _paint_gate_enabled() -> bool:
+    return os.environ.get(ENV_NATIVE_PAINT_GATE, "").strip() not in ("0", "false", "no")
+
+
+def _launch_failure_is_retryable(error: Exception) -> bool:
+    """True for the launch-time failures a fresh simulator can clear.
+
+    The paint gate restarts for a launch that never reached the app
+    (``monkeydo`` exits, or no ``E2E:CONNECTION``) because that is the same
+    per-process stall seen from the other end. A language mismatch or an error
+    view is a real result and is raised, not restarted.
+    """
+    text = str(error)
+    return "no connection mode" in text or "monkeydo exited" in text
 
 #: Keysyms this build has proven, on top of the two the shared Driver proved.
 #:
@@ -531,6 +582,17 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     #: Measured on the native build: a plain XTEST tap does nothing and only the
     #: keydown/keyup hold reaches the app, so every key press is held.
     keyboard_hold: bool = True
+    #: The measured launch sequence from the glance is **one** page-down then
+    #: select. Two page-downs land on a different carousel item, and the old
+    #: value only worked because the focused window dropped the first key, which
+    #: silently turned two into one. The primer now consumes that drop, so the
+    #: count is the measured one (see ``tests/docs/simulator-input.md``).
+    launch_downs: int = 1
+    #: The primer makes input deterministic, and the glance accepts keys within
+    #: ~15 s of the app start, so the guest's 50 s wait is unnecessary here.
+    #: Measured at #446: five runs with a 20 s dwell, and every launch opened on
+    #: retry 1 (the 50 s version took ~50 s longer per run for the same result).
+    launch_dwell_s: float = 20.0
 
     def _proven_keysym(self, button: Button) -> Optional[str]:
         """Keys the native build has proven, which is more than Wine's two.
@@ -551,6 +613,63 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         instead of pressing the watch's button.
         """
         return NATIVE_PROVEN_KEYSYMS.get(button)
+
+    def _prime_key_delivery(self, window: str) -> None:
+        """Consume the first key event this build drops after a focus change.
+
+        Measured at #446: a silenced simulator window that has just gained focus
+        drops the **first** key event it receives, whatever the mechanism. In a
+        16-run lab (two repeats of eight forms, ``tests/docs/simulator-input.md``)
+        ``activate; Down; Return`` left the app on the glance while
+        ``activate; F13; Down; Return`` opened it, and ``F13`` alone opened
+        nothing. The drop is not a timing race: it survives a 3 s wait and a
+        second ``windowactivate`` does not re-arm it.
+
+        Consuming it with an unmapped tap makes the *next* key deterministic, which
+        is what every press needs. It also makes the launch sequence honest: from
+        the glance the measured sequence is **one** page-down then select, and the
+        old two only worked because the drop silently removed the first.
+
+        A no-op switch disables this for A/B measurement only; without the drop
+        the following key is the one that disappears, so it is not a fix. Failure
+        to send the primer is recorded rather than fatal: the press still runs and
+        a lost first key is visible in its measurement.
+        """
+        if os.environ.get(ENV_NATIVE_NO_PRIME, "").strip() not in ("", "0"):
+            if not self._prime_logged:
+                self._prime_logged = True
+                self._record(
+                    f"{ENV_NATIVE_NO_PRIME} is set: the primer is disabled, so the "
+                    "first key after a focus change will be the one dropped"
+                )
+            return
+        focus = self._window_focus()
+        if focus is not None and focus == self._primed_focus:
+            # The focus target has not changed since the last primer, so the drop
+            # is not armed and a second F13 would only be noise.
+            return
+        primer = (
+            os.environ.get(ENV_NATIVE_PRIME_KEYSYM, "").strip() or NATIVE_PRIME_KEYSYM
+        )
+        completed = self._run(
+            ["xdotool", "key", "--clearmodifiers", primer],
+            check=False,
+            action="prime the key path",
+        )
+        if completed.returncode != 0:
+            self._record(
+                f"warning: priming key {primer} failed (exit "
+                f"{completed.returncode}); the next key may be the dropped one"
+            )
+            return
+        self._primed_focus = focus
+        if not self._prime_logged:
+            self._prime_logged = True
+            self._record(
+                f"primed the key path with an unmapped {primer} tap "
+                "before the first key: this window drops the first key event it "
+                "receives after a focus change"
+            )
     provisions_language: bool = True
 
     def __init__(
@@ -589,6 +708,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         #: ``_prepare_press_frame``.
         self._press_origin: Optional[Tuple[int, int]] = None
         self._hit_area_space_logged = False
+        #: The primer is logged once per session, not once per key.
+        self._prime_logged = False
+        #: The X focus window the primer has already been consumed for. A focus
+        #: change clears it, so the next key primes again.
+        self._primed_focus: Optional[str] = None
+        #: The paint-gate capture counter, so every comparison keeps its image.
+        self._paint_gate_index = 0
 
     # -- capability probe --------------------------------------------------
     @classmethod
@@ -783,6 +909,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _start_with(self, *args, **kwargs):  # type: ignore[no-untyped-def]
         # A restart measures the canvas again; never reuse a previous geometry.
         self._detected_screen_rect = None
+        # A new simulator process needs the primer again.
+        self._prime_logged = False
+        self._primed_focus = None
         super()._start_with(*args, **kwargs)
 
     def stop(self) -> None:
@@ -799,8 +928,53 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         different offset (the declared rectangle lands on window background).
         Taps, declared hit areas and the golden crop all use the measured rect,
         so a wrong one would make every pixel verdict meaningless.
+
+        Before that, the **paint gate** runs: the simulator sometimes reports
+        ``E2E:CONNECTION`` and a sitemap view while its display never leaves the
+        glance (measured at #446: the post-launch screen matches the pre-launch
+        glance at 749 px, against 4244-5890 px when the app paints). In that
+        state no key reaches the app and neither damage, a window move nor a
+        re-map restores it; only a new simulator process does. A run that stalls
+        is therefore restarted, and the gate re-checks the screen.
         """
-        super().wait_ready(timeout_s)
+        attempts = (
+            NATIVE_PAINT_GATE_ATTEMPTS
+            if _paint_gate_enabled()
+            else 1
+        )
+        for attempt in range(1, attempts + 1):
+            try:
+                super().wait_ready(timeout_s)
+            except DriverError as error:
+                if attempt >= attempts or not _launch_failure_is_retryable(error):
+                    raise
+                self._record(
+                    f"paint gate attempt {attempt}: readiness failed with a "
+                    f"launch-time error ({error}); restarting the simulator and "
+                    "the app instead of failing the step"
+                )
+                self._restart_for_paint_gate()
+                continue
+            if _paint_gate_enabled() and not self._app_painted():
+                if attempt >= attempts:
+                    raise DriverError(
+                        "the app is open (E2E:CONNECTION and a sitemap view) but "
+                        f"its view was not painted after {attempts} fresh "
+                        "simulator starts: the screen still matches the glance.\n"
+                        "This is the simulator's glance-to-app transition "
+                        "stalling, not an input problem: no key reaches the app "
+                        "and damage, a window move and a re-map do not repaint it "
+                        "(#446). Check logs/paint-gate*.png against "
+                        "launch-settle-a.png, and the simulator's own log."
+                    )
+                self._record(
+                    f"paint gate attempt {attempt}: the app is open but not "
+                    "painted (the screen still matches the glance); restarting a "
+                    "fresh simulator"
+                )
+                self._restart_for_paint_gate()
+                continue
+            break
         self._detect_screen_rect()
         # The simulator's own children are snapshotted before this driver opens a
         # menu, then the state is verified: a popup left over from an earlier run in
@@ -808,6 +982,61 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         # app failure, so it is cleaned rather than assumed.
         self._record_permanent_windows()
         self._ensure_clean_menu_state(self._require_window(), where="simulator start")
+
+    def _app_painted(self) -> bool:
+        """True when the post-launch screen is not the pre-launch glance.
+
+        The two states are far apart on the VM: a painted app differs by
+        thousands of pixels and a stalled glance by a few hundred (the clock).
+        A screen that cannot be captured is treated as painted, because a
+        measurement error must not trigger a restart on a guess.
+        """
+        prelaunch = getattr(self, "_prelaunch_screenshot", None)
+        if prelaunch is None or not Path(prelaunch).is_file():
+            return True
+        current = self.artifact_dir / "logs" / f"paint-gate-{self._paint_gate_index}.png"
+        self._paint_gate_index += 1
+        try:
+            self.screenshot(current)
+        except (DriverError, OSError) as error:
+            self._record(f"paint gate: could not capture the screen ({error})")
+            return True
+        colours = self._colour_count(current)
+        if colours is not None and colours <= NATIVE_BLANK_SCREEN_COLOURS:
+            self._record(
+                f"paint gate: the post-launch screen has only {colours} colour(s), "
+                "so the window is blank rather than painted"
+            )
+            return False
+        try:
+            difference = self.pixel_difference(prelaunch, current)
+        except (DriverError, OSError) as error:
+            self._record(f"paint gate: could not compare screens ({error})")
+            return True
+        if difference is None:
+            self._record("paint gate: the screen comparison failed; not restarting")
+            return True
+        delta = int(difference)
+        self._record(
+            f"paint gate: the post-launch screen differs from the pre-launch "
+            f"glance by {delta}px (painted apps are thousands, a stalled glance "
+            "is hundreds)"
+        )
+        return delta >= PIXEL_CHANGE_THRESHOLD
+
+    def _restart_for_paint_gate(self) -> None:
+        """Restart the simulator and the app, then let the caller wait again."""
+        device = self._device
+        settings = self._settings
+        if device is None or settings is None:
+            raise DriverError("paint gate: cannot restart without a device/settings")
+        self._start_with(
+            device,
+            settings,
+            mode=self._mode,
+            language=self._language,
+            language_value=self._language_value,
+        )
 
     def _launch_plans(self, device):  # type: ignore[no-untyped-def]
         """Launch with the **keyboard only**; no mouse variant.
@@ -1459,7 +1688,13 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         window is also *activated*, which is what an accelerator needs. Without
         one, ``windowactivate`` fails and ``windowfocus`` is the only option; the
         driver records which path it took.
+
+        A real focus change re-arms the dropped-first-key state, so the primer
+        is armed again here (:attr:`_primed_focus`). Activation of the window
+        that is already focused is a no-op and must not re-arm it: otherwise
+        every key of a sequence would consume its own primer and be lost.
         """
+        before = self._window_focus()
         if self._window_manager():
             target = self._activation_target(window)
             self._log_activation(window, "before windowactivate")
@@ -1474,6 +1709,8 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                     f"({'content child' if target != str(window) else 'top level'})"
                 )
                 self._log_activation(window, "after windowactivate")
+                if self._window_focus() != before:
+                    self._primed_focus = None
                 return
             self._record(
                 "note: xdotool windowactivate failed with a window manager "
@@ -1482,6 +1719,8 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
         super()._focus_window(window)
         self._log_activation(window, "after windowfocus")
+        if self._window_focus() != before:
+            self._primed_focus = None
 
     def _grant_focus_before_retry(self, button: Button, attempt: int) -> str:
         """Click the canvas centre once before a retry (opt-in experiment).

@@ -3033,32 +3033,6 @@ def test_launch_retries_until_the_app_responds(
     assert "nondeterministic rather than wrong" not in log
 
 
-def test_the_selection_probe_reports_a_moved_or_still_glance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """One page down either moves the glance selection or it does not."""
-    driver = _driver(tmp_path)
-    driver._started = True
-    driver._device = _device("fenix7")
-    driver._window = "42"
-    driver._definition = _definition(tmp_path)
-    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
-    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
-    monkeypatch.setattr(driver, "screenshot", lambda path: Path(path))
-    monkeypatch.setattr(
-        driver, "region_pixel_difference", lambda before, after, region: 4200
-    )
-    driver._run = FakeRun()  # type: ignore[method-assign]
-
-    driver._probe_selection(time.monotonic() + 5.0)
-
-    log = _driver_log(driver)
-    assert "selection probe at" in log
-    assert "changed the screen by 4200px" in log
-    assert "the glance selection moved" in log
-    assert "early signal only" in log
-
-
 def test_the_device_runtime_version_is_read_from_compiler_json(
     tmp_path: Path,
 ) -> None:

@@ -1,6 +1,7 @@
 # Simulator input on the Linux guest: verdict (#402)
 
-**Status: corrected on 2026-11-26.** The first version of this note concluded
+**Status: corrected on 2026-11-26, extended on 2026-12-04 (#446).** The first
+version of this note concluded
 that UI-level assertions were impossible on this host. That conclusion was
 wrong. The app opens on a two-step input sequence that had not been tried —
 **DOWN, then SELECT** — and the trace shows `getInitialView()` and the sitemap
@@ -9,6 +10,32 @@ an input failure.
 
 Input reaches the simulator. This note now records what works, what the earlier
 attempts actually ruled out, and the two real defects the working run exposed.
+
+## Update 2026-12-04: the first key after a focus change is dropped
+
+The native GTK build (not Wine) drops the **first** key event a window receives
+after it gains focus. Measured in a 16-run lab at #446, two repeats of eight
+forms, each on a fresh simulator and app:
+
+| form | outcome |
+| --- | --- |
+| `activate; Down; Return` | stays on the glance (the `Down` was dropped) |
+| `activate; F13; Down; Return` | opens (`F13` consumed the drop) |
+| `activate; Down; Down; Return` | opens (the drop removed one, so one landed) |
+| `activate; F13; Down; Down; Return` | stays (two page-downs is the wrong sequence) |
+| `activate; F13; wait 3 s; Down; Return` | opens (not a timing race) |
+| `activate; F13; Return` | stays (`F13` itself opens nothing) |
+
+So the measured launch sequence from the glance is **one** DOWN then SELECT; the
+old two only worked because the first was always dropped. The native driver
+consumes the drop with an unmapped `F13` tap before the first key after a focus
+change, and sends one page-down. `tests/docs/simulator-driver.md` has the driver
+details and the second #446 finding, the glance-to-app transition that sometimes
+never paints and is covered by the paint gate.
+
+The older measurements below are kept because they still describe what the
+environment can do; the "nondeterministic input" reading of them was the missing
+first-key rule, not a random loss.
 
 ## Verdict
 
