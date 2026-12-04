@@ -80,13 +80,30 @@ reason instead of claiming a transition.
   `--mode wifi`, because over BLE the platform requires HTTPS and the sitemap
   request is refused with `-1001` (see "`-1001` on a healthy 200").
 
-## The supported driver is `native`
+## The default driver is `native`
 
-Recorded in #428: the migration is decided, and the code follows it.
+Recorded in #428: the migration is decided and the code follows it, but the input
+reliability below is still open (#446).
+
+### Measured reliability (read this before trusting a green run)
+
+The native driver is the CLI default, but it is **not proven reliable**. At
+`1e9c1e1` the full regression suite passed **8/8 once**; repeated runs at the same
+head then lost the **first press or the launch** in about **one run in three**
+(`no E2E:CONNECTION` at step 0 after 66 s, or `press ... no input from 2 presses`).
+Every harness-side mechanism proposed for it has been measured and excluded: the
+blink transition (#447 - the flag was confirmed in the compiled override and the
+failure persisted), select handling (DOWN is dropped the same way), X focus and
+`_NET_ACTIVE_WINDOW` (`getwindowfocus` is the toplevel and the pointer is inside),
+the openbox syntax-error dialog (fixed and gone, flake persists), the re-focus
+retry (reverted), and a button-1 click at the canvas centre (measured: no key
+followed it). The input loss is in the native simulator and affects launch and
+press alike; see #446, which is the blocking question for the migration. **A green
+run is a sample, not a rate - do not read it as "native is ready".**
 
 | | `native` | `wine` |
 | --- | --- | --- |
-| status | **supported, CLI default** | retired as the default; selectable on a 24.04 runner |
+| status | **CLI default; reliability open (see above)** | retired as the default; selectable on a 24.04 runner |
 | runner base | Ubuntu **22.04** (needs `webkit2gtk-4.0`, which 24.04 dropped) | Ubuntu **24.04** (where `native` cannot run) |
 | connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
 | on this image | works | `--driver wine` exits 2 by design |
@@ -841,11 +858,10 @@ stays 260x260 uniform black. Two runs, fresh and existing prefix, same result.
   spending the readiness budget on a known failure. The driver also appends the same
   diagnosis to the `app-ready` error when it detects 6.0.x, so a 24.04 runner that
   upgrades Wine still reports precisely what happened.
-- **`native` is the supported driver and is being verified.** Its window comes
-  up when the simulator runs in place (446x700 for fenix7 on this build), and
-  the steps below are the gate. The CLI default is still `wine` only because
-  native has not finished that gate; do not read the default as a
-  recommendation.
+- **`native` is the CLI default, but not yet verified as reliable.** Its window
+  comes up when the simulator runs in place (446x700 for fenix7 on this build).
+  The first-input flake above is the open blocker (#446); do not read the default
+  as a recommendation.
 
 `python -m e2e simulator-probe --driver native --prg <built.prg>` runs the menu
 experiment and the mode restarts in one go, in **your own container** (a restart

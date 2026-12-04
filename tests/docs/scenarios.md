@@ -442,7 +442,7 @@ in all three ways, and the window capture handles each without a rectangle:
 `edge1060` has a Wine-era one (`675×1024`) that is **not valid for native**. The
 pair was designed to prove the rule at its extremes — a round phone-free watch
 and a top-cut rectangle whose display starts one pixel from the top of the art —
-but only the `fenix7` half is currently proven on the supported driver. Capture
+but only the `fenix7` half is currently proven on the `native` driver. Capture
 `edge1060` with the scenario's device override:
 
 ```bash

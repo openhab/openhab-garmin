@@ -33,7 +33,7 @@ This directory is the foundation tracked by
 | Protocol-tier scenarios (shim trace + `E2E:` trace events) | ready; need the debug trace build from [#364](https://github.com/openhab/openhab-garmin/issues/364) |
 | Connect IQ unit-test tier (`source/test`, run by `tests/unit/run`) | pilot: 18 tests over sitemap parsing, error classification and element parameters. Compiled by the existing device matrix (it already passes `--unit-test`); verified on the guest (18/18 PASS on fenix7, about two minutes). See [docs/unit-tests.md](docs/unit-tests.md). |
 | Wine simulator driver | **retired as the default and supported only on a 24.04 runner.** It needs Ubuntu 24.04, where the native driver cannot run (24.04 dropped `webkit2gtk-4.0`); this image is 22.04, so `--driver wine` here exits 2 by design, naming Wine 6.0.3 and the black device area. Kept selectable because the 24.04 host cannot run `native`, and its history is what the committed results before the migration were produced with. See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image). |
-| Native (GTK) simulator driver | **the supported driver, and the CLI default.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Proven on the VM: contract rows through `stop`, `smoke/launch-and-poll` at its golden step, and `connection-ble-wifi` green twice at earlier heads. A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run** (measured: opens on attempt 1, or never in three attempts with two mechanisms); see the retry policy in the run instructions. |
+| Native (GTK) simulator driver | **the CLI default, but not yet proven reliable.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Contract rows through `stop` and a golden have passed, and the full regression suite passed 8/8 once; repeated runs at the same head lose the first press or the launch about one run in three, and every harness-side mechanism is excluded (see the measured-reliability paragraph in [docs/simulator-driver.md](docs/simulator-driver.md#measured-reliability-read-this-before-trusting-a-green-run) and #446). A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run**; see the retry policy in the run instructions. |
 | Golden capture (drive-and-look) | `smoke/launch-and-poll` captures and compares a reviewed golden on the guest (`golden homepage: matches`), with the device font pack required at capture time and the expected view checked against the live trace. A golden detects drift on one simulator build; it does not prove the render is correct on a device. See [docs/scenarios.md](docs/scenarios.md) and [docs/visual-truth.md](docs/visual-truth.md). |
 | Wine feasibility spike | ready to run on an approved Linux host with Docker and the SDK (see [spike/README.md](spike/README.md), issue [#370](https://github.com/openhab/openhab-garmin/issues/370)) |
 | #140 scope coverage map | checked in as `config/scope.yaml` and `docs/coverage.md`; enforced by `python -m e2e coverage --check`. The glance entries are **not yet verified** (waived with a reason, not blocked by a defect) and E2E builds exclude the glance by default (`--with-glance` re-enables it). |
@@ -462,8 +462,10 @@ run, so the results are not attributable to the app).
   it to run whatever is up.
 - `--device <id>` overrides the scenario's device (see `config/devices.yaml`).
 - `--driver native|wine|null`; the default is **`native`**, and `--dry-run` implies
-  `null`. `native` is the supported driver and the only one that can change the
-  connection mode while the app runs. `wine` needs an Ubuntu **24.04** runner,
+  `null`. `native` is the only driver that can change the connection mode while
+  the app runs, but its input reliability is still open (first press or launch
+  lost about one run in three; see #446 and the measured-reliability paragraph in
+  the driver docs). `wine` needs an Ubuntu **24.04** runner,
   because `native` needs 22.04 (24.04 dropped `webkit2gtk-4.0`) and the two cannot
   share an image; on this 22.04 image `--driver wine` exits 2 by design, naming
   Wine 6.0.3 and the black device area (see
