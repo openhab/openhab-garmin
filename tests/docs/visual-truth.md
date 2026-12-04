@@ -696,6 +696,17 @@ capture set, the policy is deliberately narrow:
 - The first capture is taken with `--update-goldens`, reviewed by a human, and
   committed. The review record names the reviewer, the simulator version and
   the string bundle version.
+- A golden proves only that the app still draws what was approved, never that
+  the approved image was the intended screen. A capture taken before the paint
+  gate existed may itself be a **glance**: on 2026-12-04 a committed
+  `fenix7/homepage.png` differed from a glance capture by 160 of ~67,000 sampled
+  pixels (0.24%), because the app was as unpainted when that golden was taken as
+  when it was later compared, and two wrong captures compared equal.
+  `--update-goldens` now refuses a capture within the paint gate's threshold of
+  the pre-launch glance (`PIXEL_CHANGE_THRESHOLD`, 2000 px) and a failed
+  comparison says the app never painted instead of proposing a re-capture
+  (#451); an older baseline is still only as trustworthy as a reviewer looking
+  at the image.
 - A run captures twice `STABLE_MS` apart and compares; a screen that changes
   between two captures is not golden-stable. Reject uniform-colour images, as
   the Wine driver already does for the root window.

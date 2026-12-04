@@ -81,7 +81,6 @@ from .wine import (
     ENV_KEY_PREFIX,
     KEY_HOLD_S,
     MODE_INI_VALUES,
-    PIXEL_CHANGE_THRESHOLD,
     PROVEN_KEYSYMS,
     ScreenRect,
     WineSimulatorDriver,
@@ -1025,7 +1024,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             f"glance by {delta}px (painted apps are thousands, a stalled glance "
             "is hundreds)"
         )
-        return delta >= PIXEL_CHANGE_THRESHOLD
+        return delta >= self.paint_gate_threshold
 
     def _restart_for_paint_gate(self) -> None:
         """Restart the simulator and the app, then let the caller wait again."""

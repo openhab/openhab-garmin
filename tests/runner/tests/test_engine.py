@@ -592,6 +592,7 @@ class _NullWithEvents(NullDriver):
 GLANCE = "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"
 MENU = "E2E:VIEW;category=sitemap;view=HomepageMenu;depth=1"
 LOADING = "E2E:VIEW;category=sitemap;view=LoadingView;depth=1"
+ERROR = "E2E:VIEW;category=error;view=ErrorView;depth=1"
 
 
 def test_golden_guard_rejects_the_glance(tmp_path: Path) -> None:
@@ -628,6 +629,170 @@ def test_golden_guard_refuses_without_any_view(tmp_path: Path) -> None:
 def test_golden_guard_matches_a_category_only_expectation(tmp_path: Path) -> None:
     runner, context = _runner_with_view(tmp_path, LOADING)
     runner._require_view(context, {"category": "sitemap"}, "homepage")
+
+
+# ---------------------------------------------------------------------------
+# paint guard: a capture of the glance must never become a baseline (#451)
+# ---------------------------------------------------------------------------
+
+class _GlanceMeasuredDriver(_NullWithEvents):
+    """The dry-run driver, claiming screenshots and a scripted glance delta."""
+
+    supports_screenshots = True
+
+    def __init__(self, difference) -> None:
+        super().__init__()
+        self.difference = difference
+        self.paint_gate_threshold = 2000
+
+    def glance_difference(self, capture: Path):
+        return self.difference
+
+
+def _golden_step(expect_category: str = "sitemap"):
+    from e2e.scenarios import Step
+
+    expect = {"category": expect_category}
+    if expect_category != "error":
+        expect["view"] = "HomepageMenu"
+    return Step(
+        index=1,
+        action="assert",
+        params={
+            "golden": {
+                "name": "homepage",
+                "expect": expect,
+                "min_ink_components": 10,
+                "max_diff_ratio": 0.002,
+            }
+        },
+    )
+
+
+def _golden_context(tmp_path: Path, difference, *, lines=(GLANCE, MENU)):
+    """A runner and context whose capture is ``difference`` px from the glance."""
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+    driver = _GlanceMeasuredDriver(difference)
+    from e2e.trace import TraceLog
+
+    trace = TraceLog(lambda: list(lines))
+    trace.poll()
+    actual = tmp_path / "actual.png"
+    actual.write_bytes(b"capture")
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.screenshots = {"homepage": actual}
+    context.goldens_dir = tmp_path / "goldens"
+    context.device = type("Device", (), {"id": "fenix7"})()
+    context.driver = driver
+    context.trace = trace
+    context.skip_events = False
+    context.dry_run = False
+    context.update_goldens = True
+    context.remaining = lambda: 1.0
+    context.workdir = tmp_path
+    return runner, context, actual
+
+
+def _stub_golden_pixels(monkeypatch: pytest.MonkeyPatch, differing: int = 0) -> None:
+    """Replace the ImageMagick calls a golden comparison would make."""
+    monkeypatch.setattr(engine, "require_fonts", lambda: None)
+    monkeypatch.setattr(
+        engine.assertions, "screen_content_problem", lambda *a, **k: None
+    )
+    monkeypatch.setattr(engine.assertions, "image_size", lambda path: (446, 607))
+    monkeypatch.setattr(
+        engine.assertions, "diff_pixels", lambda actual, golden: differing
+    )
+
+
+def test_update_goldens_refuses_a_capture_of_the_glance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, context, _actual = _golden_context(tmp_path, 749)
+    _stub_golden_pixels(monkeypatch)
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_assert(_golden_step(), context)
+
+    message = str(error.value)
+    assert "749" in message, "the capture-vs-glance pixels must be named"
+    assert "2000" in message, "the paint gate's threshold must be named"
+    assert "app had not painted" in message
+    golden = context.goldens_dir / "fenix7" / "homepage.png"
+    assert not golden.exists(), "an unpainted capture must not be written"
+
+
+def test_update_goldens_writes_a_capture_past_the_painted_margin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, context, actual = _golden_context(tmp_path, 4244)
+    _stub_golden_pixels(monkeypatch)
+
+    status, message, _artifacts = runner._do_assert(_golden_step(), context)
+
+    assert status == "passed"
+    golden = context.goldens_dir / "fenix7" / "homepage.png"
+    assert golden.is_file(), "a painted capture is written"
+    assert golden.read_bytes() == actual.read_bytes()
+    assert "updated" in message
+
+
+def test_update_goldens_allows_a_directly_shown_error_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small device's error view sits ~1132 px from the glance (#446)."""
+    runner, context, _actual = _golden_context(
+        tmp_path, 1132, lines=(GLANCE, ERROR)
+    )
+    _stub_golden_pixels(monkeypatch)
+
+    status, _message, _artifacts = runner._do_assert(
+        _golden_step("error"), context
+    )
+
+    assert status == "passed"
+    assert (context.goldens_dir / "fenix7" / "homepage.png").is_file()
+
+
+def test_a_failed_golden_assertion_says_the_app_never_painted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, context, _actual = _golden_context(tmp_path, 749)
+    context.update_goldens = False
+    golden = context.goldens_dir / "fenix7" / "homepage.png"
+    golden.parent.mkdir(parents=True)
+    golden.write_bytes(b"golden")
+    _stub_golden_pixels(monkeypatch, differing=1162)
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_assert(_golden_step(), context)
+
+    message = str(error.value)
+    assert "749" in message
+    assert "2000" in message
+    assert "app had not painted" in message
+    assert "re-capture" not in message, "an unpainted screen is not re-captured"
+
+
+def test_a_painted_capture_that_matches_is_not_called_unpainted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, context, _actual = _golden_context(tmp_path, 4244)
+    context.update_goldens = False
+    golden = context.goldens_dir / "fenix7" / "homepage.png"
+    golden.parent.mkdir(parents=True)
+    golden.write_bytes(b"golden")
+    _stub_golden_pixels(monkeypatch, differing=0)
+
+    status, message, _artifacts = runner._do_assert(_golden_step(), context)
+
+    assert status == "passed"
+    assert "matches" in message
 
 # ---------------------------------------------------------------------------
 # content guard: an unpainted window must never become a baseline

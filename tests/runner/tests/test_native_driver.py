@@ -821,6 +821,41 @@ def test_the_paint_gate_measures_the_screen_against_the_prelaunch_glance(
     assert driver._app_painted() is True, "an unmeasurable screen is not restarted"
 
 
+def test_the_paint_gate_measurement_is_exposed_for_the_golden_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The golden guards reuse the paint gate's measurement, not a second one."""
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    capture = tmp_path / "capture.png"
+    capture.write_bytes(b"capture")
+
+    assert driver.glance_difference(capture) is None, (
+        "with no pre-launch glance there is nothing to measure against"
+    )
+
+    glance = tmp_path / "glance.png"
+    glance.write_bytes(b"glance")
+    driver._prelaunch_screenshot = glance
+    assert driver.glance_difference(tmp_path / "absent.png") is None, (
+        "a capture that does not exist cannot be measured"
+    )
+
+    seen: list = []
+    monkeypatch.setattr(
+        driver,
+        "pixel_difference",
+        lambda before, after: seen.append((Path(before), Path(after))) or 749,
+    )
+
+    assert driver.glance_difference(capture) == 749
+    assert seen == [(glance, capture)], "the capture is compared with the glance"
+    assert driver.paint_gate_threshold == 2000, (
+        "the guard uses the paint gate's threshold, measured on the VM"
+    )
+
+
 def test_the_paint_gate_surfaces_a_readiness_error_without_restarting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
