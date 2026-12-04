@@ -214,6 +214,11 @@ work; it is not the delivery mechanism, and no settings file is needed.
    generated `settings.xml` override instead, which is the file the compiler
    reads.
 
+An E2E build compiles `e2eInstantTransitions: true`, so the sitemap menu is
+presented with `SLIDE_IMMEDIATE`; the blink transition is **not exercised by E2E
+runs**, and a green suite must not be read as proof of it (see
+[scenarios.md](scenarios.md#presenting-the-sitemap-menu-without-the-blink)).
+
 `--jungle` cannot carry the override (a supplied jungle is used verbatim and
 the harness must not edit it), so a run that needs settings uses the generated
 jungle. `--prg` remains the escape hatch for a PRG built elsewhere.

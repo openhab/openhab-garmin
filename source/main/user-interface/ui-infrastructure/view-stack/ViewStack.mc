@@ -154,7 +154,23 @@ import Toybox.WatchUi;
             popView( WatchUi.SLIDE_IMMEDIATE );
         }
         // Logger.debug( "ViewStack.resetTo: new stack size=" + _viewStack.size() );
-        switchToView( view, delegate, WatchUi.SLIDE_BLINK );
+        switchToView( view, delegate, menuPresentationTransition() );
+    }
+
+    /*
+     * The transition used to present the sitemap menu.
+     *
+     * Normal builds keep the blink transition. E2E builds compile
+     * ``e2eInstantTransitions``, which presents the menu immediately: the blink
+     * animation's end is not observable from the app, and a key sent while it
+     * runs is sometimes lost by the platform, which made the first press after
+     * a launch intermittent (#446). The seam is debug-only and harness-set; a
+     * release build always returns the blink.
+     */
+    public static function menuPresentationTransition() as SlideType {
+        return AppSettings.useInstantViewTransitions()
+               ? WatchUi.SLIDE_IMMEDIATE
+               : WatchUi.SLIDE_BLINK;
     }
 
     // Switches the view on the top of the view stack, replaces ViewStack.switchToView()

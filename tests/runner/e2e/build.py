@@ -73,6 +73,7 @@ class BuildError(RuntimeError):
 RELEASE_FORBIDDEN_STRINGS: Tuple[str, ...] = (
     "E2E:",
     "e2eSitemapAgeOffsetSeconds",
+    "e2eInstantTransitions",
 )
 
 

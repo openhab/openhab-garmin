@@ -34,6 +34,7 @@ class AppSettings {
     public static function getPassword() as String { return get().password as String; }
     public static function getPollingInterval() as Number { return get().pollingInterval; }
     public static function getPostCommandHoldTimeMillis() as Number { return get().postCommandHoldTimeMillis; }
+    public static function useInstantViewTransitions() as Boolean { return get().vUseInstantViewTransitions; }
 
     // Prefix of the server-specific settings
     // Currently only index=0 is supported (e.g. url_0),
@@ -71,6 +72,7 @@ class AppSettings {
     public var password as String?;
     public var pollingInterval as Number;
     public var postCommandHoldTimeMillis as Number;
+    public var vUseInstantViewTransitions as Boolean = false;
 
     /* Config to be set for sideloading a build
        (sideloaded builds do not support settings configuration via UI)
@@ -151,6 +153,37 @@ class AppSettings {
             Properties.getValue( POST_COMMAND_HOLD_TIME_PREFIX + _index ) as Number?,
             DEFAULT_POST_COMMAND_HOLD_TIME_MILLIS
         );
+
+        // E2E-only seam, read once with the rest of the settings so presenting
+        // a menu does not touch the property store.
+        vUseInstantViewTransitions = readInstantViewTransitions();
+    }
+
+    /*
+     * E2E-only instant-transition seam.
+     *
+     * The harness compiles ``e2eInstantTransitions`` into the generated
+     * settings override for E2E builds; the property is deliberately absent
+     * from ``resources/settings`` because that file ships. Reading an
+     * undeclared property raises instead of returning null (#442), so a
+     * catchable failure is treated as "not requested" - the normal case for
+     * every build that is not an E2E build.
+     *
+     * Public so the unit tier can pin the absent-key path without building a
+     * property store.
+     */
+    (:debug)
+    public static function readInstantViewTransitions() as Boolean {
+        try {
+            var value = Properties.getValue( "e2eInstantTransitions" ) as Boolean?;
+            return booleanOrDefault( value, false );
+        } catch( ex ) {
+            return false;
+        }
+    }
+    (:release)
+    public static function readInstantViewTransitions() as Boolean {
+        return false;
     }
 
     // Helper function that reads a string setting and throws an error if it

@@ -75,7 +75,7 @@ class LoadingView extends WatchUi.View {
                             ViewStack.switchToView( 
                                 HomepageMenu.get(), 
                                 HomepageMenuDelegate.get(), 
-                                WatchUi.SLIDE_BLINK 
+                                ViewStack.menuPresentationTransition()
                             );
                         } else {
                             throw new GeneralException( Application.loadResource( Rez.Strings.ErrorNoSitemapLoaded ) as String );

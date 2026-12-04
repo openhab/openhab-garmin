@@ -122,3 +122,29 @@ def test_settings_are_immutable() -> None:
     settings: AppSettings = load_settings("default")
     with pytest.raises(Exception):
         settings.properties["url_0"] = "http://elsewhere/"  # type: ignore[index]
+
+
+def test_scenario_settings_always_enable_instant_transitions() -> None:
+    """The blink's end is not observable; every E2E build removes it (#446)."""
+    from e2e.scenarios import find_scenario
+    from e2e.settings import scenario_settings
+
+    scenario = find_scenario("smoke/launch-and-poll")
+    settings = scenario_settings(scenario, shim_url="http://shim.invalid:8080")
+
+    assert settings.properties["e2eInstantTransitions"] is True
+
+
+def test_a_scenario_cannot_disable_instant_transitions() -> None:
+    from dataclasses import replace
+
+    from e2e.scenarios import find_scenario
+    from e2e.settings import scenario_settings
+
+    scenario = find_scenario("smoke/launch-and-poll")
+    with pytest.raises(SettingsError) as error:
+        scenario_settings(
+            replace(scenario, settings={"e2eInstantTransitions": False}),
+            shim_url="http://shim.invalid:8080",
+        )
+    assert "not the scenario's to decide" in str(error.value)

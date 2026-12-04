@@ -31,8 +31,12 @@ from e2e.sdk import SdkLayout
 from e2e.settings import HARNESS_ONLY_PROPERTIES
 
 PROPERTY = "e2eSitemapAgeOffsetSeconds"
+INSTANT = "e2eInstantTransitions"
 SITEMAP_STORE = (
     repo_root() / "source" / "main" / "data" / "storage" / "SitemapStore.mc"
+)
+APP_SETTINGS_SOURCE = (
+    repo_root() / "source" / "main" / "infrastructure" / "settings" / "AppSettings.mc"
 )
 APP_SETTINGS = repo_root() / "resources" / "settings" / "settings.xml"
 
@@ -139,6 +143,42 @@ def test_the_release_prg_scan_rejects_the_property_name(tmp_path: Path) -> None:
     with pytest.raises(BuildError) as error:
         assert_release_prg_is_clean(prg)
     assert PROPERTY in str(error.value)
+
+
+# ---------------------------------------------------------------------------
+# the E2E-only instant-transition seam (#446)
+# ---------------------------------------------------------------------------
+
+
+def test_the_instant_transition_flag_is_harness_only() -> None:
+    assert INSTANT in HARNESS_ONLY_PROPERTIES
+    assert HARNESS_ONLY_PROPERTIES[INSTANT] is bool
+
+    assert APP_SETTINGS.is_file()
+    assert INSTANT not in APP_SETTINGS.read_text(encoding="utf-8")
+    for path in (repo_root() / "resources").rglob("*.xml"):
+        assert INSTANT not in path.read_text(encoding="utf-8"), path
+
+
+def test_the_instant_flag_is_read_only_by_the_debug_arm() -> None:
+    source = APP_SETTINGS_SOURCE.read_text(encoding="utf-8")
+    debug_body = _function_body(source, "debug", "readInstantViewTransitions")
+    literal = f'"{INSTANT}"'
+    assert literal in debug_body
+    assert source.count(literal) == 1, "the name may appear in the debug arm only"
+
+    release_body = _function_body(source, "release", "readInstantViewTransitions")
+    assert re.search(r"return\s+false\s*;", release_body)
+    assert "Properties" not in release_body
+    assert INSTANT not in release_body
+
+
+def test_the_release_prg_scan_rejects_the_instant_flag(tmp_path: Path) -> None:
+    prg = tmp_path / "app.prg"
+    prg.write_bytes(b"PRG" + INSTANT.encode("utf-8"))
+    with pytest.raises(BuildError) as error:
+        assert_release_prg_is_clean(prg)
+    assert INSTANT in str(error.value)
 
 
 def test_the_release_prg_scan_rejects_e2e_trace_text(tmp_path: Path) -> None:

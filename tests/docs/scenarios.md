@@ -566,6 +566,28 @@ observe the temporary phase at all. Forcing an age is **not** the same as
 observing one: neither scenario proves that real elapsed time produces the same
 classification, which is recorded in [coverage.md](coverage.md).
 
+### Presenting the sitemap menu without the blink
+
+E2E builds also compile `e2eInstantTransitions: true` through the same
+allow-list, and `AppSettings` reads it once at start-up.
+`ViewStack.menuPresentationTransition()` then presents the sitemap menu with
+`WatchUi.SLIDE_IMMEDIATE` instead of `WatchUi.SLIDE_BLINK`; a normal build,
+including a normal debug build, keeps the blink.
+
+The reason is measured: the blink's end is not observable from the trace.
+`E2E:VIEW` is emitted when the switch starts and `E2E:FOCUS` is emitted from the
+focused entry's first `onDraw`, so both arrive before the presentation has
+finished, and a key sent in that window is sometimes lost by the platform. That
+made the first press after a launch intermittent (a failing run's menu also
+painted one focus-highlight colour set short of the passing one). Presenting
+immediately removes the window without a timer and without weakening
+`expect: input`.
+
+**E2E builds therefore do not exercise the blink transition.** A green suite is
+not evidence that the blink presentation works; verify it on a normal build.
+Scenarios cannot override the flag - composing it in `scenario_settings` keeps
+the build cache key, the compiled PRG and the driver on the same value.
+
 ## Trace events
 
 The app emits, in debug builds only, one line per event:

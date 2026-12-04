@@ -64,6 +64,18 @@ class AppSettingsTests {
         return true;
     }
 
+    // The unit build has no harness settings override, so the E2E-only
+    // property is undeclared here. Properties.getValue() raises for that
+    // case; the seam must report "not requested" instead of letting the
+    // exception escape into the view switch.
+    (:test)
+    static function anAbsentInstantTransitionFlagKeepsTheBlink( logger as Test.Logger ) as Boolean {
+        logger.debug( "reading the undeclared e2e instant-transition flag" );
+        Test.assertMessage( ! AppSettings.readInstantViewTransitions(),
+            "an absent flag must keep the blink transition" );
+        return true;
+    }
+
     private static function throwsConfigException( value as String? ) as Boolean {
         try {
             AppSettings.requireNonEmptyString( value, "missing" );

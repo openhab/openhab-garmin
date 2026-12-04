@@ -359,6 +359,16 @@ def test_the_written_override_carries_the_harness_value(tmp_path: Path) -> None:
     )
 
 
+def test_the_written_override_carries_a_boolean_harness_value(tmp_path: Path) -> None:
+    target = write_resource_override(
+        tmp_path / "override", {"e2eInstantTransitions": True}
+    )
+    assert (
+        '<property id="e2eInstantTransitions" type="boolean">true</property>'
+        in target.read_text(encoding="utf-8")
+    )
+
+
 def test_scenario_settings_let_the_scenario_choose_its_sitemap() -> None:
     """The fixture supplies behaviour; the scenario and the harness supply the page and URL."""
     scenario = find_scenario("regression/unsupported-widget")

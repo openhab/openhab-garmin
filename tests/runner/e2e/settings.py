@@ -63,8 +63,15 @@ KNOWN_PROPERTIES: Mapping[str, type] = {
 #: ``e2eSitemapAgeOffsetSeconds`` is an offset in seconds added to the age of
 #: the cached sitemap. Negative values are intentional: they force the sitemap
 #: to look fresh regardless of how long the run has taken.
+#:
+#: ``e2eInstantTransitions`` presents the sitemap menu with
+#: ``WatchUi.SLIDE_IMMEDIATE`` instead of ``WatchUi.SLIDE_BLINK``. Every E2E
+#: build sets it (see :func:`scenario_settings`): the blink's end is not
+#: observable from the trace, and a key sent while it runs is sometimes lost by
+#: the platform, which made the first press after a launch intermittent.
 HARNESS_ONLY_PROPERTIES: Mapping[str, type] = {
     "e2eSitemapAgeOffsetSeconds": int,
+    "e2eInstantTransitions": bool,
 }
 
 #: Every property a fixture or scenario may name, app-declared or harness-only.
@@ -226,6 +233,12 @@ def scenario_settings(
     all see the same values.
     """
     overrides: Dict[str, Any] = dict(scenario.settings or {})
+    if "e2eInstantTransitions" in overrides:
+        raise SettingsError(
+            f"{scenario.scenario_id}: settings.e2eInstantTransitions is not the "
+            "scenario's to decide. Every E2E build presents the sitemap menu "
+            "without the blink transition; a normal build keeps it."
+        )
     overrides["sitemap_0"] = scenario.openhab.sitemap
     if "url_0" in (scenario.settings or {}):
         if overrides["url_0"] != "":
@@ -239,6 +252,12 @@ def scenario_settings(
         overrides["url_0"] = ""
     else:
         overrides["url_0"] = shim_url if shim_url.endswith("/") else f"{shim_url}/"
+    # Harness-only seam, on for every E2E build. The blink transition's end is
+    # not observable from the trace, and a key sent while it runs is sometimes
+    # lost by the platform (the first press after a launch was intermittent).
+    # Presenting the menu immediately removes that window; a normal build,
+    # including a normal debug build, keeps the blink.
+    overrides["e2eInstantTransitions"] = True
     return load_settings(scenario.fixture, directory).with_overrides(overrides)
 
 
