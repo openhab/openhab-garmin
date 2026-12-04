@@ -212,6 +212,16 @@ ENV_NATIVE_CLICK_WINDOW = "E2E_NATIVE_CLICK_WINDOW"
 #: so a passing and a failing run can be compared directly.
 DEFAULT_CLICK_WINDOW = "top"
 
+#: Opt-in measurement: ``1`` clicks button 1 at the canvas centre before a press
+#: retry, as the GTK widget-focus experiment.
+#:
+#: GTK's widget focus is invisible from X. This click is the way a user would
+#: hand it to the draw area, but it must be proven focus-only first: a click that
+#: selects would send a command. ``contract-test --driver native`` has the
+#: ``canvas-click-focus-only`` case for that proof; until it passes, this switch
+#: is an experiment, not a default.
+ENV_NATIVE_FOCUS_CLICK = "E2E_NATIVE_FOCUS_CLICK"
+
 #: Keysyms this build has proven, on top of the two the shared Driver proved.
 #:
 #: Measured at `70ca006`: the launch reached the app on every run through
@@ -1309,9 +1319,15 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _input_child(self, window: str) -> str:
         """The viewable child that covers the canvas, or ``window`` if none.
 
-        Measured at `825c33b`: the content child is `448x609 at +378+241` around the
-        `446x607` top level, and it is the window the pointer resolves to. Used by
-        the activation and click-target switches, never assumed.
+        Measured at `825c33b`: the content child was `448x609 at +378+241`
+        around the `446x607` top level, and it is the window the pointer
+        resolves to. Measured at `bee02ff`: the same build exposes only ~55 1x1
+        helper children plus the simulator toplevel inside the openbox frame, so
+        "a child that contains the canvas centre" is not the content window - a
+        1x1 helper at the pointer satisfies it too. Only a child at least as
+        large as the canvas is a candidate; when none is, the toplevel is the
+        content window. Used by the activation and click-target switches, never
+        assumed.
         """
         rect = self._detected_screen_rect
         if rect is None:
@@ -1326,17 +1342,24 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             geometry = parse_window_stats(stats) if stats else None
             if geometry is None:
                 continue
+            width = geometry.get("width", 0)
+            height = geometry.get("height", 0)
             inside = (
                 geometry.get("x", 0)
                 <= centre_x
-                < geometry.get("x", 0) + geometry.get("width", 0)
+                < geometry.get("x", 0) + width
                 and geometry.get("y", 0)
                 <= centre_y
-                < geometry.get("y", 0) + geometry.get("height", 0)
+                < geometry.get("y", 0) + height
             )
             if not inside:
                 continue
-            area = geometry.get("width", 0) * geometry.get("height", 0)
+            # A 1x1 helper also contains the centre. It cannot be the content
+            # window, and choosing one makes the pointer guard true for the
+            # wrong reason.
+            if width < rect.width or height < rect.height:
+                continue
+            area = width * height
             if best is None or area > best[0]:
                 best = (area, str(candidate))
         return best[1] if best is not None else window
@@ -1459,6 +1482,43 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             )
         super()._focus_window(window)
         self._log_activation(window, "after windowfocus")
+
+    def _grant_focus_before_retry(self, button: Button, attempt: int) -> str:
+        """Click the canvas centre once before a retry (opt-in experiment).
+
+        A key is routed to the X focus window, but GTK routes it to its own
+        focused *widget*, which X cannot show; a toplevel can be active with the
+        draw area not focused. A button-1 click at the canvas centre is how a
+        user hands it focus. The click itself is measured: any ``INPUT``/
+        ``SELECT``/``COMMAND``/``FOCUS`` it produces is recorded, because a
+        click that selects would send a command and must not be used. The proof
+        that it is focus-only on this build is the contract's
+        ``canvas-click-focus-only`` case; ``E2E_NATIVE_FOCUS_CLICK`` is an
+        experiment until that has been measured.
+        """
+        if os.environ.get(ENV_NATIVE_FOCUS_CLICK, "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            return "plain re-send"
+        window = self._require_window()
+        rect = self._detected_screen_rect
+        if rect is None:
+            return "plain re-send (no canvas yet)"
+        geometry = self._geometry(window)
+        x = rect.x - geometry.get("x", 0) + rect.width // 2
+        y = rect.y - geometry.get("y", 0) + rect.height // 2
+        started = time.monotonic()
+        self._click_at(window, x, y, action="focus click at the canvas centre")
+        delivered = self._press_evidence_since(started)
+        shown = ", ".join(f"{name} x{count}" for name, count in delivered.items())
+        self._record(
+            f"focus click at the canvas centre before attempt {attempt}: "
+            + (f"app events {shown}" if delivered else "no app event")
+        )
+        return f"focus click ({shown})" if delivered else "focus click (no app event)"
 
     # -- the capability ----------------------------------------------------
     def set_connection_mode(self, mode: str, *, timeout_s: float = 0.0) -> str:

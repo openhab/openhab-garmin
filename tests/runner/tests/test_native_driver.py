@@ -640,6 +640,88 @@ def test_a_failed_press_state_names_the_focused_window_and_the_child(
     assert "x state artifact" in driver.input_diagnostics()
 
 
+def test_a_one_by_one_child_is_not_the_content_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured at `bee02ff`: the build exposes ~55 1x1 helpers, not a content child.
+
+    A 1x1 window that contains the canvas centre satisfies "covers the centre",
+    so it must also be at least as large as the canvas. When no such child
+    exists, the toplevel is the content window.
+    """
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._detected_screen_rect = ScreenRect(x=960, y=382, width=260, height=260)
+    stats = {
+        100: (
+            "  Absolute upper-left X:  1090\n  Absolute upper-left Y:  512\n"
+            "  Width:  1\n  Height:  1\n  Map State: IsViewable"
+        ),
+        101: (
+            "  Absolute upper-left X:  961\n  Absolute upper-left Y:  383\n"
+            "  Width:  446\n  Height:  607\n  Map State: IsViewable"
+        ),
+    }
+    monkeypatch.setattr(driver, "_viewable_children", lambda: [100, 101])
+    monkeypatch.setattr(driver, "_map_state", lambda candidate: stats[candidate])
+
+    assert driver._input_child("42") == "101"
+
+    monkeypatch.setattr(driver, "_viewable_children", lambda: [100])
+    assert driver._input_child("42") == "42", "a 1x1 helper is not the content window"
+
+
+def test_the_focus_click_experiment_clicks_the_canvas_centre(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The click is opt-in, lands on the canvas centre, and reports app events.
+
+    Until `contract-test` proves the click is focus-only, it must not run by
+    default; when it does run, any app event it produces is recorded so a
+    contaminated retry says so.
+    """
+    from e2e.sim.wine import ScreenRect
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._window = "42"
+    monkeypatch.setattr(driver, "_require_window", lambda: "42")
+    driver._detected_screen_rect = ScreenRect(x=960, y=382, width=260, height=260)
+    monkeypatch.setattr(
+        driver,
+        "_geometry",
+        lambda window: {"x": 960, "y": 382, "width": 446, "height": 607},
+    )
+    clicks: list = []
+    monkeypatch.setattr(
+        driver,
+        "_click_at",
+        lambda window, x, y, action: clicks.append((window, x, y, action)),
+    )
+    evidence: dict = {"events": {}}
+    monkeypatch.setattr(
+        driver, "_press_evidence_since", lambda started: dict(evidence["events"])
+    )
+    monkeypatch.setattr(driver, "_record", lambda message: None)
+    monkeypatch.delenv("E2E_NATIVE_FOCUS_CLICK", raising=False)
+
+    assert driver._grant_focus_before_retry(Button.ENTER, 2) == "plain re-send"
+    assert clicks == [], "the click must be opt-in"
+
+    monkeypatch.setenv("E2E_NATIVE_FOCUS_CLICK", "1")
+    assert (
+        driver._grant_focus_before_retry(Button.ENTER, 2)
+        == "focus click (no app event)"
+    )
+    assert clicks == [("42", 130, 130, "focus click at the canvas centre")]
+
+    evidence["events"] = {"INPUT": 1}
+    assert "INPUT x1" in driver._grant_focus_before_retry(Button.ENTER, 2)
+
+    driver._detected_screen_rect = None
+    assert "no canvas yet" in driver._grant_focus_before_retry(Button.ENTER, 2)
+
+
 def test_missing_libraries_are_read_from_ldd_output() -> None:
     from e2e.sim.native import parse_missing_libraries
 

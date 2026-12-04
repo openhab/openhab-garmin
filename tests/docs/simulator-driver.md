@@ -222,7 +222,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
 | `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
 | `launch` | implemented, retries until the app responds | Page down ×2, then select, with `windowfocus` before every key, a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
@@ -1722,6 +1722,7 @@ and two switches make it measurable rather than guessable:
 | --- | --- |
 | `E2E_NATIVE_NO_WM=1` | behave as if there were no window manager: no `windowactivate`, `windowfocus` only, logged as such |
 | `E2E_NATIVE_ACTIVATE_CHILD=1` | `windowactivate` the simulator's **content child** instead of its top level |
+| `E2E_NATIVE_FOCUS_CLICK=1` | opt-in experiment: one button-1 click at the canvas centre before a press retry, recorded with any app event it produces. Only usable if `contract-test` shows the click is focus-only |
 
 The second exists because the window model is now known: the content child is
 `448x609 at +378+241` around the `446x607` top level (`825c33b`), and it is the window
@@ -1748,6 +1749,21 @@ each side - is its **content child**: the window that receives the pointer and t
 clicks, exactly as `pointer reports window 4194566 at (736,388)` said. `4194412` is a
 `397x107` panel and `4194318` a `1x1` offscreen helper. All three are chrome or
 content, none is a popup.
+
+**Measured at `bee02ff`, the current build has no such content child:**
+
+```text
+tree: 0x400149 (448x609 openbox frame)
+        0x20000c "CIQ Simulator - fēnix® 7 ..." ("simulator" "Simulator") 446x607+1+1
+        + 55 more 1x1 children
+```
+
+The simulator toplevel `0x20000c` is the content window, and its only children are
+1x1 helpers (plus the openbox frame around the toplevel). `_input_child` therefore
+requires a child to be at least the canvas's size before it can be the content
+window, and otherwise returns the toplevel. A 1x1 helper that contains the canvas
+centre is not a content window, and treating it as one made the pointer guard true
+for the wrong reason.
 
 That settles two rules:
 

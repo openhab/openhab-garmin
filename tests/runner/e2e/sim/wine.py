@@ -2698,6 +2698,14 @@ class WineSimulatorDriver(SimulatorDriver):
         """What the last ``press`` used and, if measured, what it changed."""
         return self._last_press
 
+    def _grant_focus_before_retry(self, button: Button, attempt: int) -> str:
+        """Grant input focus before a retry, for the attempt line.
+
+        Wine's input path has no widget-focus gate, so a retry is a plain
+        re-send there; the native driver has the opt-in canvas click.
+        """
+        return "plain re-send"
+
     def _capture_press_x_state(self, button: Button, attempt: int) -> None:
         """Record the X state of a failed press attempt. Native overrides."""
 
@@ -2766,6 +2774,10 @@ class WineSimulatorDriver(SimulatorDriver):
         call_started = time.monotonic()
         accepted = False
         for attempt in range(1, max(0, int(retries)) + 2):
+            if attempt == 1:
+                focus_note = "plain send"
+            else:
+                focus_note = self._grant_focus_before_retry(button, attempt)
             settled = self._settle_screen(region)
             before = shots / f"press-{button.value.lower()}-{attempt}-before.png"
             if region is not None:
@@ -2791,6 +2803,7 @@ class WineSimulatorDriver(SimulatorDriver):
                     else "no app event"
                 )
                 + ("" if strong or not effect else "; pixels only")
+                + f"; {focus_note}"
             )
             self._record(f"press measurement {attempts[-1]}")
             if accepted:

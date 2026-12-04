@@ -622,6 +622,35 @@ def run_contract(
             )
 
     cases.append(_run_case("events", events))
+
+    def canvas_click_focus_only() -> object:
+        """A button-1 click at the canvas centre must not reach the app.
+
+        The click is the candidate for granting GTK widget focus. If the app
+        handles it, it can select and send a command, so it must not be used;
+        the native build's synthetic clicks are documented as ignored, and this
+        case measures that on the device under test instead of assuming it.
+        """
+        mark = len(driver.events())
+        driver.tap(device.screen_width // 2, device.screen_height // 2, 1)
+        time.sleep(0.5)
+        events = parse_lines(list(driver.events())[mark:])
+        handled = [
+            event
+            for event in events
+            if event.event in ("INPUT", "SELECT", "FOCUS", "VIEW", "COMMAND")
+        ]
+        if handled:
+            raise AssertionError(
+                "a button-1 click at the canvas centre reached the app "
+                f"({'; '.join(event.describe() for event in handled)}), so it "
+                "cannot grant focus without selecting. Do not use click-to-focus."
+            )
+        return "a button-1 click at the canvas centre produced no app event"
+
+    if driver.supports_events and device.supports_touch:
+        cases.append(_run_case("canvas-click-focus-only", canvas_click_focus_only))
+
     cases.append(_run_case("stop", driver.stop))
 
     return cases

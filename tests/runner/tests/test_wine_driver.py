@@ -657,6 +657,35 @@ def test_press_evidence_ignores_events_from_before_the_press(
     assert "effect=none" in result.describe()
 
 
+def test_a_press_retry_asks_for_focus_before_sending_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The focus grant is a retry step, never a first-attempt step."""
+    driver = _driver(tmp_path)
+    driver._started = True
+    driver._device = _device("fenix7")
+    driver._window = "42"
+    driver._definition = _definition(tmp_path)
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator - Fenix 7")
+    monkeypatch.setattr("e2e.sim.wine.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(driver, "_settle_screen", lambda region, timeout_s=0: True)
+    monkeypatch.setattr(driver, "screen_region", lambda window: None)
+    monkeypatch.setattr(driver, "press", lambda button, count=1, **kwargs: None)
+    monkeypatch.setattr(driver, "timed_events", lambda: ())
+    monkeypatch.setattr(driver, "events", lambda: ())
+    calls: List[int] = []
+    monkeypatch.setattr(
+        driver,
+        "_grant_focus_before_retry",
+        lambda button, attempt: calls.append(attempt) or "plain re-send",
+    )
+    driver._run = FakeRun()  # type: ignore[method-assign]
+
+    driver.press_measured(Button.ENTER, timeout_s=0.01, retries=1, require="input")
+
+    assert calls == [2], "only the retry asks for focus"
+
+
 def test_a_failed_press_captures_the_x_state_for_each_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
