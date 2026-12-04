@@ -253,11 +253,25 @@ def assert_golden(
     actual: Path,
     golden: Path,
     max_diff_ratio: float = DEFAULT_MAX_DIFF_RATIO,
+    *,
+    unpainted: Optional[str] = None,
 ) -> None:
-    """Compare a screenshot with its reviewed baseline."""
+    """Compare a screenshot with its reviewed baseline.
+
+    ``unpainted`` is the paint gate's finding that ``actual`` is still the
+    pre-launch glance, as a clause for the failure message. When it is set, a
+    failure says the app never painted instead of proposing a re-capture: a
+    re-capture of the same unpainted screen would lock the glance in as the
+    baseline (#451).
+    """
     if not actual.is_file():
         raise AssertionFailure(f"screenshot {actual} does not exist")
     if not golden.is_file():
+        if unpainted is not None:
+            raise AssertionFailure(
+                f"{unpainted}. There is no golden image at {golden} either, and "
+                "a capture taken now must not become one."
+            )
         raise AssertionFailure(
             f"no golden image at {golden}. Capture one with `--update-goldens`, "
             "review it, and commit it."
@@ -272,10 +286,15 @@ def assert_golden(
     differing = diff_pixels(actual, golden)
     ratio = differing / float(width * height) if width * height else 0.0
     if ratio > max_diff_ratio:
-        raise AssertionFailure(
+        detail = (
             f"{differing} of {width * height} pixels differ ({ratio:.4%}) between "
-            f"{actual} and {golden}; allowed {max_diff_ratio:.2%}. "
-            "Review the screenshot, then re-capture the golden if the change is intended."
+            f"{actual} and {golden}; allowed {max_diff_ratio:.2%}."
+        )
+        if unpainted is not None:
+            raise AssertionFailure(f"{unpainted}. {detail}")
+        raise AssertionFailure(
+            f"{detail} Review the screenshot, then re-capture the golden if the "
+            "change is intended."
         )
 
 

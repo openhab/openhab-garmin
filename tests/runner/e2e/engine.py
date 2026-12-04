@@ -1129,6 +1129,41 @@ class ScenarioRunner:
             )
         return None
 
+    def _unpainted_capture(
+        self, context: "_Context", actual: Path
+    ) -> Optional[str]:
+        """Why ``actual`` is still the glance rather than a painted app, or ``None``.
+
+        This reuses the paint gate's measurement (``glance_difference`` and its
+        threshold on the driver) instead of inventing a second heuristic: the
+        gate already restarts a launch whose post-launch screen is within that
+        threshold of the pre-launch glance (#446). A capture in the same range
+        is the screen the app never painted, and a golden written from it
+        compares equal to itself on every later run (#451).
+
+        An error view is exempt for the paint gate's own reason: on a small
+        device it can be only ~1132 px from the glance (#446), and it is shown
+        directly rather than through the glance-to-app transition the gate
+        exists for. A measurement that cannot be taken returns ``None``;
+        guessing here would refuse a legitimate capture.
+        """
+        if context.trace is not None:
+            category = context.trace.current_view_category()
+            if category == "error":
+                return None
+        measure = getattr(context.driver, "glance_difference", None)
+        threshold = getattr(context.driver, "paint_gate_threshold", None)
+        if measure is None or not isinstance(threshold, int) or threshold <= 0:
+            return None
+        difference = measure(actual)
+        if difference is None or difference >= threshold:
+            return None
+        return (
+            "the capture differs from the pre-launch glance by only "
+            f"{difference}px, fewer than the {threshold}px the paint gate "
+            "requires: the app had not painted when the screenshot was taken"
+        )
+
     def _do_wait_for_view(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         """Wait until the app reports the view the scenario needs on screen."""
         if context.skip_events:
@@ -1196,7 +1231,18 @@ class ScenarioRunner:
                 if problem is not None:
                     raise AssertionFailure(f"golden {name}: {problem}")
                 artifacts.append(str(actual))
+                unpainted = self._unpainted_capture(context, actual)
                 if context.update_goldens:
+                    # A golden is written once and trusted indefinitely, so the
+                    # same measurement that decides the glance-to-app transition
+                    # at readiness decides whether this capture may become one
+                    # (#451).
+                    if unpainted is not None:
+                        raise AssertionFailure(
+                            f"golden {name}: {unpainted}. A golden is written "
+                            "once and trusted indefinitely, so this capture is "
+                            "not written."
+                        )
                     # Defence in depth for the write path: --update-goldens is
                     # already refused without a font pack, and a capture written
                     # from a crashed render must never become the baseline.
@@ -1208,7 +1254,12 @@ class ScenarioRunner:
                     assertions.update_golden(actual, golden_path)
                     notes.append(f"golden {name}: updated {golden_path}")
                 else:
-                    assertions.assert_golden(actual, golden_path, golden["max_diff_ratio"])
+                    assertions.assert_golden(
+                        actual,
+                        golden_path,
+                        golden["max_diff_ratio"],
+                        unpainted=unpainted,
+                    )
                     notes.append(f"golden {name}: matches {golden_path}")
                 evaluated = True
 

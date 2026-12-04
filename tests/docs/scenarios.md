@@ -523,6 +523,15 @@ ink blobs — measured on review; on a whole window the states are close (glance
 64, menu 76) so the view check is the enforcement and this floor only catches a
 window that painted nothing at all.
 
+A golden proves only that the app still draws what was approved, not that the
+approved image was the intended screen: a capture taken before the paint gate
+existed may itself be a **glance**, and two unpainted captures compare equal.
+That is why `--update-goldens` refuses a capture within the paint gate's
+threshold of the pre-launch glance (2000 px, `PIXEL_CHANGE_THRESHOLD`) and a
+failed comparison says the app never painted rather than proposing a re-capture.
+A green assertion against an older baseline still deserves a reviewer's look at
+the image (#451).
+
 Capturing needs the Connect IQ device font pack: the harness refuses
 `--update-goldens` when `$HOME/.Garmin/ConnectIQ/Fonts` is missing, empty or has
 no `.cft`/`.ttf` faces, because the app would crash with `Invalid Font Specified`

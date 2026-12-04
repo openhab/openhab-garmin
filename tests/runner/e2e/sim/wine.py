@@ -1618,6 +1618,11 @@ class WineSimulatorDriver(SimulatorDriver):
     #: window receives, so two are sent and the drop consumes the first. A driver
     #: that consumes the drop itself sends the measured count instead.
     launch_downs: int = LAUNCH_DOWNS
+    #: Pixels by which a capture must differ from the pre-launch glance to count
+    #: as painted. This is the paint gate's own threshold
+    #: (``PIXEL_CHANGE_THRESHOLD``): the gate retries a stalled launch with it, and
+    #: the golden guards reuse it to refuse a capture the app never painted (#451).
+    paint_gate_threshold: int = PIXEL_CHANGE_THRESHOLD
     #: Seconds the app must have been running before the first launch key. Wine
     #: keeps the guest's 50 s; the native driver lowers it because the primer
     #: makes input deterministic and the glance is interactive within ~15 s
@@ -3585,6 +3590,26 @@ class WineSimulatorDriver(SimulatorDriver):
             )
             return
         self._record(f"pointer parked at {POINTER_PARK_POINT} in window {window}")
+
+    def glance_difference(self, capture: Path) -> Optional[int]:
+        """Pixels by which ``capture`` differs from the pre-launch glance.
+
+        This is the paint gate's measurement, exposed so the golden write and
+        assertion paths can tell a painted app from one that never left the
+        glance (#451). A capture within :attr:`paint_gate_threshold` of the
+        glance is the screen the gate restarts for, and a golden written from it
+        would be trusted indefinitely.
+
+        ``None`` means there is no pre-launch glance on record (a scenario whose
+        launch never settled) or the comparison could not be measured, and the
+        caller must not guess.
+        """
+        prelaunch = getattr(self, "_prelaunch_screenshot", None)
+        if prelaunch is None or not Path(prelaunch).is_file():
+            return None
+        if not Path(capture).is_file():
+            return None
+        return self.pixel_difference(Path(prelaunch), Path(capture))
 
     def pixel_difference(self, before: Path, after: Path) -> Optional[int]:
         """Absolute pixel difference between two captures, or ``None``.
