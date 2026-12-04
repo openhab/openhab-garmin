@@ -1459,36 +1459,6 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         super()._focus_window(window)
         self._log_activation(window, "after windowfocus")
 
-    def _reestablish_focus(self, window: str) -> str:
-        """Drop X focus to the root, then activate ``window`` again.
-
-        Keys are delivered to the X focus window. The native simulator's GTK
-        toplevel drops keys until it has processed a ``FocusIn`` for the
-        activation, and ``windowactivate --sync`` can report success without
-        producing one when the window already claims focus, so a retry that only
-        re-sends the key lands in the same state and is lost again (measured at
-        `c210da1`: DOWN and ENTER are both dropped about one launch in three,
-        with ``getwindowfocus`` naming the right window). Dropping focus to the
-        root first makes the next activation a real change, so GTK gets a fresh
-        ``FocusIn``.
-        """
-        root = self._root_window_id()
-        if root:
-            dropped = self._run(
-                ["xdotool", "windowfocus", "--sync", root],
-                check=False,
-                action="drop X focus to the root",
-            )
-            self._record(
-                f"focus reset: xdotool windowfocus --sync {root} "
-                f"(exit {dropped.returncode})"
-            )
-        else:
-            self._record("focus reset: no root window id, so focus was not dropped")
-        self._focus_window(window)
-        self._log_activation(window, "after focus reset")
-        return f"focus re-established (root {root or 'unknown'} -> window {window})"
-
     # -- the capability ----------------------------------------------------
     def set_connection_mode(self, mode: str, *, timeout_s: float = 0.0) -> str:
         """Change the simulator's connection state through its own menu.
