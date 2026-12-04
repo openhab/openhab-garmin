@@ -393,6 +393,12 @@ class ScenarioRunner:
 
     # -- actions ----------------------------------------------------------
     def _do_launch(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
+        if self.scenario.shim_rules:
+            # The native driver restarts the simulator and app when its paint
+            # gate finds a stalled launch. That discards an app that may already
+            # have consumed a one-shot scenario rule (``times: N``), so the rules
+            # are re-applied for the fresh app.
+            context.driver.on_restart = lambda: self._reinstall_shim_rules(context)
         context.driver.start(
             context.device,
             context.settings,
@@ -400,14 +406,22 @@ class ScenarioRunner:
             language=self.scenario.language,
         )
         if step.get("wait_ready", True):
-            # A cold Wine prefix plus the first app start is not fast: the
-            # simulator window comes up quickly, but the app needs a settle
-            # (~50 s) before it accepts input, and the guest measured input
-            # delivery as nondeterministic, so the driver retries for up to
-            # ~3 minutes. 300 s matches the driver's own default and is still
-            # bounded by the scenario budget.
+            # Readiness waits for the app's launch sequence and its first poll.
+            # The native driver consumes the first-key-after-focus drop with a
+            # primer, so the sequence is deterministic on the VM; its paint gate
+            # restarts a simulator whose glance-to-app transition did not paint.
+            # 300 s matches the driver's own default and the scenario budget.
             context.driver.wait_ready(min(300.0, context.remaining()))
         return PASSED, f"device={context.device.id} mode={self.scenario.mode}", []
+
+    def _reinstall_shim_rules(self, context: "_Context") -> None:
+        """Re-apply the scenario's startup rules after a driver restart."""
+        installed = context.shim.install_script(self.scenario.shim_script)
+        self.log(
+            f"driver restart: re-installed {installed} scenario shim rule(s) "
+            "(a one-shot rule would otherwise have been consumed by the "
+            "discarded app)"
+        )
 
     def _do_stop(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         context.driver.stop()

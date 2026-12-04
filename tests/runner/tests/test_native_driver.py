@@ -552,6 +552,262 @@ def test_a_touch_only_device_still_launches_with_a_tap(tmp_path: Path) -> None:
     assert plans and plans[0][1] == "tap"
 
 
+def test_the_native_launch_waits_twenty_seconds_for_input(tmp_path: Path) -> None:
+    """The primer replaces the guest's 50 s input wait; 20 s is measured."""
+    from e2e.sim.wine import WineSimulatorDriver
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    assert driver.launch_dwell_s == 20.0
+    assert WineSimulatorDriver.launch_dwell_s == 50.0
+
+
+def test_the_native_launch_sends_the_measured_one_page_down(tmp_path: Path) -> None:
+    """From the glance the measured sequence is **one** page-down then select.
+
+    Measured at #446 on the VM: after a primer, ``Down, Return`` opens the app
+    and ``Down, Down, Return`` leaves it on the glance (16/16 lab forms matched
+    their expectation, twice each). The old count of two only worked because the
+    focused window dropped the first key event, so the launch silently sent one;
+    the primer consumes that drop, so the count must be the measured one.
+    """
+    from e2e.sim.wine import WineSimulatorDriver
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    assert driver._launch_down_count() == 1
+    assert WineSimulatorDriver.launch_downs == 2, (
+        "Wine's count stays two: it does not prime, so the drop removes one"
+    )
+
+
+def test_the_page_down_count_keeps_its_environment_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from e2e.sim.wine import ENV_LAUNCH_DOWNS
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    monkeypatch.setenv(ENV_LAUNCH_DOWNS, "3")
+    assert driver._launch_down_count() == 3
+
+
+def test_the_native_press_primes_before_the_first_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The primer must run after the focus change and before the real key."""
+    from e2e.config import find_device
+
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._started = True
+    driver._device = find_device("fenix7")
+    driver._window = "42"
+    calls: list = []
+    monkeypatch.setattr(driver, "_window_name", lambda window: "CIQ Simulator")
+    monkeypatch.setattr(driver, "_focus_window", lambda window: calls.append("focus"))
+    monkeypatch.setattr(
+        driver, "_prime_key_delivery", lambda window: calls.append("prime")
+    )
+    monkeypatch.setattr(driver, "_send_keys", lambda *a, **k: calls.append("keys"))
+
+    driver.press(Button.DOWN)
+
+    assert calls == ["focus", "prime", "keys"]
+
+
+def test_the_primer_taps_an_unmapped_key_once_per_focus_target(
+    tmp_path: Path,
+) -> None:
+    """F13 is canonical, and it is sent once until the focus target changes."""
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    commands: list = []
+
+    class _Run:
+        focus = "42"
+
+        def __call__(self, command, **kwargs):  # noqa: ANN001
+            commands.append(list(command))
+            stdout = ""
+            if command[:2] == ["xdotool", "getwindowfocus"]:
+                stdout = self.focus
+            return type("R", (), {"returncode": 0, "stdout": stdout, "stderr": ""})()
+
+    run = _Run()
+    driver._run = run  # type: ignore[method-assign]
+
+    driver._prime_key_delivery("42")
+    driver._prime_key_delivery("42")
+    assert [c for c in commands if c[-1] == "F13"] == [
+        ["xdotool", "key", "--clearmodifiers", "F13"]
+    ], "the same focus target is primed once"
+
+    run.focus = "43"
+    driver._prime_key_delivery("43")
+    assert [c for c in commands if c[-1] == "F13"] == [
+        ["xdotool", "key", "--clearmodifiers", "F13"],
+        ["xdotool", "key", "--clearmodifiers", "F13"],
+    ], "a new focus target is primed again"
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert log.count("drops the first key event") == 1, "logged once, not per key"
+
+
+def test_the_primer_can_be_disabled_for_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from e2e.sim.native import ENV_NATIVE_NO_PRIME
+
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    commands: list = []
+
+    class _Run:
+        def __call__(self, command, **kwargs):  # noqa: ANN001
+            commands.append(list(command))
+            return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    driver._run = _Run()  # type: ignore[method-assign]
+    monkeypatch.setenv(ENV_NATIVE_NO_PRIME, "1")
+
+    driver._prime_key_delivery("42")
+
+    assert commands == []
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert "the primer is disabled" in log
+
+
+def _paint_gate_driver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A driver whose base readiness, canvas and menu steps are stubbed out."""
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    monkeypatch.setattr(
+        "e2e.sim.wine.WineSimulatorDriver.wait_ready",
+        lambda self, timeout_s=0.0: None,
+    )
+    monkeypatch.setattr(driver, "_detect_screen_rect", lambda: None)
+    monkeypatch.setattr(driver, "_record_permanent_windows", lambda: None)
+    monkeypatch.setattr(driver, "_require_window", lambda: "42")
+    monkeypatch.setattr(driver, "_ensure_clean_menu_state", lambda *a, **k: None)
+    return driver
+
+
+def test_the_paint_gate_restarts_a_stalled_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stall is per process: a fresh simulator paints, so it is restarted."""
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    painted = [False, True]
+    restarts: list = []
+    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+
+    driver.wait_ready(0.1)
+
+    assert len(restarts) == 1
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert "the app is open but not painted" in log
+
+
+def test_a_paint_gate_restart_reapplies_the_scenario_faults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A one-shot rule was consumed by the discarded app; the engine re-applies it."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    driver._device = object()
+    driver._settings = object()
+    driver._mode = "ble"
+    driver._language = "eng"
+    driver._language_value = None
+    monkeypatch.setattr(driver, "_start_with", lambda *a, **k: None)
+    calls: list = []
+    driver.on_restart = lambda: calls.append(1)
+
+    driver._restart_for_paint_gate()
+
+    assert calls == [1]
+
+
+def test_the_paint_gate_fails_after_its_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from e2e.sim.native import NATIVE_PAINT_GATE_ATTEMPTS
+
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    restarts: list = []
+    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+
+    with pytest.raises(DriverError) as error:
+        driver.wait_ready(0.1)
+
+    assert "was not painted" in str(error.value)
+    assert len(restarts) == NATIVE_PAINT_GATE_ATTEMPTS - 1
+
+
+def test_the_paint_gate_can_be_disabled_for_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from e2e.sim.native import ENV_NATIVE_PAINT_GATE
+
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    restarts: list = []
+    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+    monkeypatch.setenv(ENV_NATIVE_PAINT_GATE, "0")
+
+    driver.wait_ready(0.1)
+
+    assert restarts == []
+
+
+def test_the_paint_gate_measures_the_screen_against_the_prelaunch_glance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = create_driver(
+        "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
+    )
+    prelaunch = tmp_path / "glance.png"
+    prelaunch.write_bytes(b"glance")
+    driver._prelaunch_screenshot = prelaunch
+    monkeypatch.setattr(driver, "screenshot", lambda path: Path(path))
+
+    monkeypatch.setattr(driver, "pixel_difference", lambda a, b: 197654)
+    monkeypatch.setattr(driver, "_colour_count", lambda path: 2)
+    assert driver._app_painted() is False, "a blank window is not a painted app"
+
+    monkeypatch.setattr(driver, "_colour_count", lambda path: 2828)
+    monkeypatch.setattr(driver, "pixel_difference", lambda a, b: 749)
+    assert driver._app_painted() is False, "a glance-sized difference is a stall"
+
+    monkeypatch.setattr(driver, "pixel_difference", lambda a, b: 4244)
+    assert driver._app_painted() is True
+
+    monkeypatch.setattr(driver, "pixel_difference", lambda a, b: None)
+    assert driver._app_painted() is True, "an unmeasurable screen is not restarted"
+
+
+def test_only_launch_time_failures_are_retried_by_the_paint_gate() -> None:
+    from e2e.sim.native import _launch_failure_is_retryable
+
+    assert _launch_failure_is_retryable(
+        DriverError("the app started with no connection mode: no E2E:CONNECTION")
+    )
+    assert _launch_failure_is_retryable(
+        DriverError("monkeydo exited with code 0 during the launch sequence")
+    )
+    assert not _launch_failure_is_retryable(
+        DriverError(
+            "the app reported system language 'deu' but the scenario requested 'eng'"
+        )
+    )
+
+
 def test_pixel_dump_parsing_and_canvas_detection() -> None:
     from e2e.sim.native import locate_canvas, parse_pixel_dump
 
