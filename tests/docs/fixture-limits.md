@@ -75,7 +75,6 @@ it. Whether that is the simulator never ending the sync or the app not finishing
 it is not determined here. It is why the documented "renders from the cached
 sitemap and does not poll" behaviour cannot be machine-asserted on this harness.
 
-
 ## Fixture rule
 
 - A normal fixture's `GET /rest/sitemaps/<name>` body must be **at most
