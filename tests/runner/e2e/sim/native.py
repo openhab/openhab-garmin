@@ -243,8 +243,12 @@ ENV_NATIVE_PRIME_KEYSYM = "E2E_NATIVE_PRIME_KEYSYM"
 
 #: How many fresh simulator starts the paint gate allows before it fails. The
 #: stall is a per-process condition, measured in roughly two runs in five, so a
-#: restart is the retry. Six attempts leave about one run in two hundred, and the
-#: native driver's 20 s dwell keeps that inside the launch step's 300 s budget.
+#: restart is the retry. Six attempts leave about one run in two hundred, but
+#: they do **not** fit a 300 s scenario budget: an attempt costs 41-57 s on the
+#: guest (the 20 s dwell plus the launch and the first poll), so six fresh starts
+#: are 246-344 s before any other step. A scenario that can need them must budget
+#: for them; `extended/localisation-toast-offline-command.yaml` has the measured
+#: arithmetic.
 NATIVE_PAINT_GATE_ATTEMPTS = 6
 
 #: Measurement switch: ``0`` disables the paint gate so the same head can be run

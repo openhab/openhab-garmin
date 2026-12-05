@@ -77,7 +77,9 @@ LAUNCH_STEP_WORST_CASE_S = LAUNCH_SETTLE_WORST_CASE_S + LAUNCH_RETRY_WORST_CASE_
 #: launch worst case plus room for the scenario's own steps. A smaller budget
 #: fails a slow-but-legitimate run for a reason unrelated to the app, which is
 #: why every launch scenario is checked against this rather than a hand-picked
-#: number per file.
+#: number per file. This is the **Wine** launch worst case; the native paint
+#: gate may add up to five simulator restarts (41–57 s each), which this floor
+#: deliberately does not force on every scenario (see tests/docs/scenarios.md).
 LAUNCH_SCENARIO_MINIMUM_S = LAUNCH_STEP_WORST_CASE_S + 30  # 300
 OPENHAB_PROFILES = ("stable", "dev")
 BUTTONS = ("START", "UP", "DOWN", "ENTER", "BACK", "MENU")

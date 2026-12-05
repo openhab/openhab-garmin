@@ -24,6 +24,19 @@
 # `garmin_localisation`) needs a second press that can land on a
 # `LoadingMenuItem` while the page is still being built - a scenario hazard, not
 # app behaviour (see `garmin_offline.sitemap`).
+#
+# Budget: measured on the VM at `3d76e47`, this scenario took 89.8 s and 106.2 s
+# with a clean launch (`launch` 41.0 s and 57.3 s) and 134.2 s with one paint-gate
+# restart. The gate allows six fresh simulator starts, so the worst case is five
+# restarts at the measured 51.0 s average (the 2026-12-04 campaign spent 255.1 s
+# on five attempts) plus a successful attempt at the measured 57.3 s worst:
+# 343.8 s of launch. The other 14 steps measured 48.8 s (89.8 s total minus the
+# 41.0 s launch; connection 10.1 s, two presses 29.3 s, two waits 5 s, screenshots
+# and asserts the rest). 343.8 + 48.8 = 392.6 s, so 420 s holds the documented
+# worst case with 27 s to spare; the 300 s launch minimum does not, which is why
+# the campaign at `3d76e47` exhausted it after step 9. The `connection` step's
+# 120 s is its failure guard, not a cost: the transition measured 10.1-10.7 s,
+# and a run that consumed the guard would have failed that step.
 
 name: localisation-toast-offline-command
 description: An offline command attempt shows the translated OFFLINE toast and sends nothing.
@@ -39,7 +52,7 @@ openhab:
     E2E_Toggle: "OFF"
     E2E_Temperature: "21.5"
 languages: [eng, deu, fre, ita, spa, pol]
-timeout_s: 300
+timeout_s: 420
 
 covers:
   - localisation.languages

@@ -85,6 +85,19 @@ own steps). The numbers live in one place — `LAUNCH_SETTLE_WORST_CASE_S`,
 fails when a scenario drops below the minimum. Do not lower the retry budget to
 fit a shorter scenario: the retries exist because delivery is intermittent.
 
+The **native** driver adds a second launch cost that the Wine-derived minimum
+does not cover. Its paint gate may restart a stalled simulator up to
+`NATIVE_PAINT_GATE_ATTEMPTS` (6) times, and a fresh start costs 41–57 s on the
+guest (the 20 s dwell plus the launch and the first poll). Six starts are
+therefore 246–344 s before any other step, so a scenario whose own steps are not
+free must budget for the restarts it can need. `extended/localisation-toast-offline-command`
+is the worked example: six starts at the measured 57.3 s worst case (343.8 s)
+plus its measured 48.8 s of other steps is 392.6 s, which is why it budgets
+420 s rather than the 300 s minimum. The attempt limit and these durations are
+measured on the VM; do not drop a budget below the starts it can need, and do not
+raise one to absorb a launch that hangs — the step guards are what fail such a
+run.
+
 The `openhab.profile` field selects which fixture tree the scenario expects:
 `stable` uses `fixtures/openhab/conf`, `dev` additionally uses the
 `fixtures/openhab/conf-dev` overlay. It is not a URL selector; both profiles
