@@ -3410,6 +3410,16 @@ class WineSimulatorDriver(SimulatorDriver):
         point is inside the simulator window, so the click lands on it. A point
         outside still fails, so this does not reintroduce the blind-click pass
         the guard exists to prevent.
+
+        A reparenting window manager (the image runs openbox, which the native
+        driver's menu accelerator needs) introduces a second, different case:
+        XQueryPointer reports the root's immediate child, which is the **frame**
+        around the simulator, not the client. The frame is larger than the
+        client, so "the pointer window lies inside the simulator" cannot pass.
+        It is accepted only when the simulator window lies inside that frame
+        *and* the click point is inside the simulator: XQueryPointer returns the
+        topmost root child, so no other window covers the point, and the click
+        cannot land on chrome.
         """
         if str(pointer_window) == str(window):
             return
@@ -3452,6 +3462,23 @@ class WineSimulatorDriver(SimulatorDriver):
                 "own child window (Wine creates several per process)"
             )
             return
+        if (
+            pointer_x is not None
+            and pointer_y is not None
+            and self._window_inside(str(pointer_window), window)
+        ):
+            try:
+                geometry = self._geometry(window)
+            except DriverError:
+                geometry = {}
+            if geometry and point_inside(geometry, pointer_x, pointer_y):
+                self._record(
+                    f"note: the pointer is over window {pointer_window}, the "
+                    f"window-manager frame around the simulator window {window}; "
+                    f"the point ({pointer_x},{pointer_y}) is inside the "
+                    "simulator, so the click lands on it"
+                )
+                return
         raise DriverError(
             f"the pointer is over window {pointer_window}, not the simulator "
             f"window {window} (pid {simulator_pid!r} vs {pointer_pid!r}), and its "
