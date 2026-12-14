@@ -237,7 +237,7 @@ element parameters. They live in the app's source path so the device build matri
 typechecks them, and the compiler removes them from every normal build.
 
 ```bash
-export CIQ_SDK_ROOT=/path/to/connectiq-sdk-9.3.0
+export CIQ_SDK_ROOT=/path/to/connectiq-sdk-9.3.1
 tests/unit/run                  # all tests on fenix847mm
 ```
 

@@ -1566,18 +1566,18 @@ def wine_60_push_hint(version: Optional[str]) -> str:
     """Extra diagnosis when a Wine 6.0.x build cannot push the app, else "".
 
     Measured on 22.04: Wine 6.0.3 starts the simulator and maps its window,
-    ``monkeydo`` connects, and the app is never pushed — no console output, no
+    ``monkeydo`` connects, and the app is never pushed - no console output, no
     ``CIQ_LOG.YML``, and the device area stays black. That is a Wine limitation,
-    not an app or PRG defect, and the native driver is the supported path on
-    that base.
+    not an app or PRG defect. The runner base no longer uses that Wine (24.04
+    ships 9.0), so this only fires for a custom ``RUNNER_BASE_IMAGE``.
     """
     if not version or not version.startswith("wine-6.0"):
         return ""
     return (
-        "\nThis is the measured Wine 6.0.x failure on the 22.04 base: the "
+        "\nThis is the measured Wine 6.0.x failure on a Wine 6.0 base: the "
         "simulator starts and its window appears, `monkeydo` connects, and the "
         "app is never pushed (no console output, no CIQ_LOG.YML, the device area "
-        "stays black). Wine 6.0.x is not a usable driver there; run with "
+        "stays black). Wine 6.0.x is not a usable driver; run with "
         "`--driver native`, which is the supported driver. Do not read this as "
         "an app or PRG defect."
     )

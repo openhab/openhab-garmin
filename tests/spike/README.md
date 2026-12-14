@@ -22,7 +22,7 @@ The deliverable is a verdict, not a green build:
 - A **Linux** host with Docker and Docker Compose v2. The simulator is a 32-bit
   Windows binary and the image installs `wine32:i386`; macOS and Windows hosts
   are not supported targets.
-- The Connect IQ SDK **9.3.0** (the pin in `tests/config/sdk.version`),
+- The Connect IQ SDK **9.3.1** (the pin in `tests/config/sdk.version`),
   downloaded from Garmin with the licence accepted.
 - Roughly 20 minutes for the first run: the image build, the Wine prefix, two
   devices, language runs, timing runs and two escalation runs.
@@ -45,7 +45,7 @@ accepted, matching [../docs/sdk.md](../docs/sdk.md). If you downloaded the two
 archives separately, merge them into one directory:
 
 ```text
-/opt/garmin/connectiq-sdk-9.3.0/
+/opt/garmin/connectiq-sdk-9.3.1/
   version.txt
   linux/bin/monkeyc
   linux/bin/monkeydo
@@ -63,8 +63,8 @@ repository.
 Set it either way:
 
 ```bash
-export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0
-# or pass --sdk /opt/garmin/connectiq-sdk-9.3.0
+export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.1
+# or pass --sdk /opt/garmin/connectiq-sdk-9.3.1
 ```
 
 `CIQ_SDK_ROOT` and `CIQ_SDK_PATH` are accepted as aliases, like the harness.
@@ -83,7 +83,7 @@ Run the spike:
 
 ```bash
 cd tests
-CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0 python -m spike run
+CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.1 python -m spike run
 ```
 
 Or with an explicit SDK and artifact directory:
@@ -91,7 +91,7 @@ Or with an explicit SDK and artifact directory:
 ```bash
 cd tests
 python -m spike run \
-  --sdk /opt/garmin/connectiq-sdk-9.3.0 \
+  --sdk /opt/garmin/connectiq-sdk-9.3.1 \
   --artifacts /var/tmp/openhab-garmin-spike
 ```
 
@@ -99,7 +99,7 @@ Inspect the Docker commands without running them:
 
 ```bash
 cd tests
-python -m spike run --dry-run --sdk /opt/garmin/connectiq-sdk-9.3.0
+python -m spike run --dry-run --sdk /opt/garmin/connectiq-sdk-9.3.1
 ```
 
 Useful flags:

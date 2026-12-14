@@ -1,15 +1,16 @@
-# Ubuntu 22.04 + Wine + the native GTK simulator + Xvfb + xdotool + ImageMagick
+# Ubuntu 24.04 + Wine + the native GTK simulator + Xvfb + xdotool + ImageMagick
 # + Python 3.
 #
 # Everything the harness needs to compile the PRG with the Linux `monkeyc`
 # (inside the mounted SDK) and to drive **both** Connect IQ simulators: the
-# Windows build under Wine (the default, `--driver wine`) and the native GTK
-# build from the Linux SDK (`--driver native`). The base is 22.04 and not 24.04
-# because the native binary links `libwebkit2gtk-4.0`, which 24.04 dropped; the
-# two driver package sets therefore live in one image. Moving the base also
-# moved Wine from 24.04's 9.0 to 22.04's 6.0.3; that is a named risk in
-# tests/docs/simulator-driver.md, and the smoke check below fails here rather
-# than at a launch.
+# Windows build under Wine (`--driver wine`) and the native GTK build from the
+# Linux SDK (`--driver native`). The base is 24.04 because the SDK 9.3.1
+# native binary links `libwebkit2gtk-4.1` and `libsoup-3.0`, which 24.04 has.
+# SDK 9.3.0's binary linked `libwebkit2gtk-4.0`, which forced the image onto
+# 22.04 — and that base ships Wine 6.0.3, which cannot push the app, so `wine`
+# had to exit 2. Both drivers therefore live in one image here, with Wine 9.0
+# (the version that produced the original Wine runs). The ldd result and the
+# fallback decision are recorded in tests/docs/simulator-driver.md.
 #
 # The SDK itself is never copied in at build time: it is mounted read-only at
 # /opt/ciq-sdk, copied to a writable path at container start (see
@@ -24,7 +25,7 @@
 #
 # Build context is tests/ (see compose.yaml).
 
-ARG RUNNER_BASE_IMAGE=ubuntu:22.04
+ARG RUNNER_BASE_IMAGE=ubuntu:24.04
 FROM ${RUNNER_BASE_IMAGE}
 
 LABEL org.opencontainers.image.title="openhab-garmin E2E runner" \
@@ -40,8 +41,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #
 # default-jre, not default-jre-headless: monkeyc rasterises SVG drawables
 # through Batik, whose CursorManager initialises AWT, and AWT on Linux loads
-# libawt_xawt.so. On 22.04 that library ships only with the non-headless JRE
-# (24.04's headless JDK happened to carry it), and without it a compile dies
+# libawt_xawt.so. Measured on 24.04 (default-jre 21): the headless JRE does not
+# ship that library, the non-headless one does, and without it a compile dies
 # with UnsatisfiedLinkError after the image has looked healthy. The build check
 # below names the file when a custom base omits it.
 #
@@ -55,11 +56,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # file`. openssl generates the ephemeral developer key (`e2e build`), so it is
 # installed explicitly instead of relying on a transitive dependency.
 #
-# The list carries both drivers while the fallback exists: wine/wine64/wine32
-# plus Wine's GL/X libraries for `--driver wine`, and libgtk-3-0,
-# libwebkit2gtk-4.0-37, libsecret-1-0, libnotify4, libusb-1.0-0 and
-# librsvg2-common for `--driver native` (librsvg2-common supplies the Adwaita
-# icons; x11-xkb-utils supplies xkbcomp, which GTK uses for the keymap).
+# The list carries both drivers in one image: wine/wine64/wine32 plus Wine's
+# GL/X libraries for `--driver wine`, and libgtk-3-0t64,
+# libwebkit2gtk-4.1-0, libsoup-3.0-0 and libsm6 for `--driver native`
+# (librsvg2-common supplies the Adwaita icons; x11-xkb-utils supplies xkbcomp,
+# which GTK uses for the keymap). libsm6 is not transitive: with the other
+# native packages installed, `ldd linux/bin/simulator` reports exactly
+# `libSM.so.6 => not found` on 24.04, and nothing with it.
 #
 # `openbox` and `wmctrl` exist for one measured reason: with no window manager no
 # window is ever *active*, and the simulator's `alt+s` accelerator opened nothing
@@ -100,8 +103,10 @@ RUN dpkg --add-architecture i386 \
         libx11-6 \
         libxext6 \
         libxrender1 \
-        libgtk-3-0 \
-        libwebkit2gtk-4.0-37 \
+        libsm6 \
+        libgtk-3-0t64 \
+        libwebkit2gtk-4.1-0 \
+        libsoup-3.0-0 \
         libsecret-1-0 \
         libnotify4 \
         libusb-1.0-0 \
@@ -115,20 +120,23 @@ RUN dpkg --add-architecture i386 \
 RUN /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
         > /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/loaders.cache
 
-# Both drivers have to be usable in this one image while Wine is the fallback:
-# Wine for the Windows simulator, and the GTK/WebKit stack for the native one.
-# A missing piece fails the build with the name of what is missing, instead of a
-# launch minutes later. `wine --version` needs no display and no prefix.
+# Both drivers have to be usable in this one image: Wine for the Windows
+# simulator, and the GTK/WebKit stack for the native one. A missing piece fails
+# the build with the name of what is missing, instead of a launch minutes
+# later. `wine --version` needs no display and no prefix, and it is the Wine
+# version that decides whether `--driver wine` can push the app at all.
 RUN wine --version \
     && ldconfig -p | grep -q 'libgtk-3.so.0' \
-    && ldconfig -p | grep -q 'libwebkit2gtk-4.0.so.37' \
+    && ldconfig -p | grep -q 'libwebkit2gtk-4.1.so.0' \
+    && ldconfig -p | grep -q 'libsoup-3.0.so.0' \
+    && ldconfig -p | grep -q 'libSM.so.6' \
     && test -s /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/loaders.cache
 
 # Smoke check for the JRE the compiler uses, which a real `monkeyc` compile
 # cannot do here because the SDK must never be baked into the image. Two
 # libraries only appear when the compiler actually runs, and both have caused a
 # live build failure: libharfbuzz (AWT's font manager) and libawt_xawt (Batik's
-# AWT initialisation, missing from the headless JRE on 22.04). The decision rule
+# AWT initialisation, missing from the headless JRE on 24.04). The decision rule
 # lives in e2e/fontmanager.py and is unit-tested; the ldd calls use the JVM's own
 # loader path, because plain ldd reports libjvm.so as missing and failed a
 # healthy image in the first live run.

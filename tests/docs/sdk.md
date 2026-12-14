@@ -8,6 +8,11 @@ Garmin's Connect IQ SDK agreement does not permit redistribution. Therefore:
 - no image built from this repository contains SDK files;
 - the operator downloads the SDK, or mounts an archive they already have.
 
+One exception is the CI compiler, which is fetched at build time rather than
+mounted: `.github/scripts/monkeyc-build` downloads the pinned Garmin archive into
+the runner's `$HOME` and extracts only the compiler files. It is never copied
+into the repository or an image; see [Building in CI](#building-in-ci).
+
 The harness reads the SDK location from `CIQ_SDK_HOST_PATH` on the host and mounts
 it read-only at `/opt/ciq-sdk` (`CIQ_SDK_MOUNT` inside the container). It cannot
 use the mount directly: `monkeyc` rewrites `$SDK/bin/default.jungle`, and the
@@ -263,18 +268,51 @@ the Connect IQ store key, it is never committed and it is never reused.
 
 ## Version pinning
 
-`tests/config/sdk.version` pins the SDK version (currently `9.3.0`). A mismatch is a
-hard error that names both versions.
+`tests/config/sdk.version` pins two things:
 
-Bump it deliberately and in the same change as any app behaviour that depends on the
-new SDK. Record why in the commit message: the harness exists to make regressions
-visible, and a floating SDK would make "it passed last week" meaningless.
+```text
+version = 9.3.1
+sdk_archive = connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
+```
+
+`version` is what the runner validates against the mounted SDK's `version.txt`;
+a mismatch is a hard error that names both versions. `sdk_archive` is the Garmin
+archive the same SDK is published as. It carries the release build stamp, so it
+cannot be derived from the version: CI builds both the download URL and the
+`$HOME/.Garmin/ConnectIQ/Sdks/<archive>` directory from it.
+
+Bump both lines deliberately and in the same change as any app behaviour that depends
+on the new SDK. Record why in the commit message: the harness exists to make
+regressions visible, and a floating SDK would make "it passed last week"
+meaningless.
+
+### Building in CI
+
+A GitHub-hosted runner has no operator SDK to mount. `.github/scripts/monkeyc-build`
+therefore downloads
+
+```text
+https://developer.garmin.com/downloads/connect-iq/sdks/<sdk_archive>.zip
+```
+
+into a temporary file, extracts the eight compiler files from its `bin/`
+directory (`monkeyc`, `monkeybrains.jar`, `api.db`, `api.debug.xml`, `api.mir`,
+`compilerInfo.xml`, `projectInfo.xml`, `version.txt`) and checks the extracted
+`version.txt` against the pin. It only downloads when that directory is absent,
+fails with the URL in the message when the download fails, and has no vendored
+fallback. The archive is fetched from Garmin and never redistributed by us,
+which is why this is preferable to committing the compiler.
+
+The `sdk` job in `.github/workflows/ci-build.yaml` pays for the download once per
+pinned archive and saves it under `~/.Garmin/ConnectIQ/Sdks/<archive>` with
+`actions/cache`, keyed on the archive name; the device builds restore that entry
+and do not download their own copies.
 
 ## Checking your setup
 
 ```bash
 cd tests/runner
-export CIQ_SDK_ROOT=/opt/garmin/connectiq-sdk-9.3.0   # or CIQ_SDK_PATH
+export CIQ_SDK_ROOT=/opt/garmin/connectiq-sdk-9.3.1   # or CIQ_SDK_PATH
 export CIQ_FONTS_HOST_PATH=/home/<user>/.Garmin/ConnectIQ/Fonts   # or link-fonts
 python -m e2e sdk-check
 python -m e2e link-devices
@@ -301,7 +339,9 @@ tools. See [simulator-driver.md](simulator-driver.md) for the driver itself.
 - Do not commit the device font pack either: it is licensed Garmin content.
   Mount it (`CIQ_FONTS_HOST_PATH`) or copy it into the environment.
 - Do not add an SDK download step to a Dockerfile: the SDK must arrive at run time,
-  from the operator's own licence holder.
+  from the operator's own licence holder. (CI downloads it into the runner's
+  `$HOME` at build time, never into the repository or an image; see
+  [Building in CI](#building-in-ci).)
 - Do not mount the SDK read-write to work around the compiler writing into it;
   the entrypoint copy exists for that, and it keeps the mounted download intact.
 - Do not pin a "latest" SDK tag: the version pin is part of the test definition.

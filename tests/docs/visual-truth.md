@@ -283,7 +283,7 @@ Recorded so the proposal is not re-opened without numbers:
 | OS | Licensed Windows 10/11 Pro or Enterprise, x64; a retail or volume licence, **not** an evaluation build. |
 | Session | An interactive desktop session. Server Core, Session 0 or a locked/disconnected session is not enough for a GUI simulator. |
 | CPU/RAM/disk | 4 vCPU, 8 GB RAM, 60 GB free. The SDK copy and the simulator need room. |
-| SDK | The pinned Connect IQ SDK (`tests/config/sdk.version`, currently 9.3.0), simulator version recorded and pinned; goldens are only comparable within a simulator version. |
+| SDK | The pinned Connect IQ SDK (`tests/config/sdk.version`, currently 9.3.1), simulator version recorded and pinned; goldens are only comparable within a simulator version. |
 | Network | Outbound only for model review, if enabled; inbound only for an agent or SSH, preferably neither. |
 | Component | `windows-sim`: start simulator, receive press/tap/screenshot, return PNG plus console. It is an appliance, never the environment host. Appendix A has the contract sketch. |
 

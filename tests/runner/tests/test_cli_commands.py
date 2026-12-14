@@ -303,6 +303,7 @@ def test_run_uses_native_by_default(
     Measured: `run` without `--driver` must hand `native` to the engine even on an image
     whose Wine is 6.0.3, because that Wine cannot push the app at all.
     """
+
     prg = tmp_path / "openhab-garmin-fenix7.prg"
     prg.write_bytes(b"prg")
     monkeypatch.setattr(cli, "wine_version", lambda: "wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
@@ -337,10 +338,10 @@ def test_run_uses_native_by_default(
 def test_an_explicit_wine_run_is_refused_on_a_wine_6_image(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Wine needs a 24.04 runner and native needs 22.04, so this image cannot run Wine.
+    """A 6.0.x Wine cannot push the app, so a custom base is refused up front.
 
-    The message has to read correctly to someone who has never seen 22.04: what fails,
-    why the image cannot fix it, and what to do instead.
+    The message has to read correctly to someone who has never seen a 6.0.x Wine: what fails,
+    that the pinned 24.04 base is not the cause, and what to do instead.
     """
     monkeypatch.setattr(cli, "wine_version", lambda: "wine-6.0.3 (Ubuntu 6.0.3~repack-1)")
 
@@ -352,6 +353,6 @@ def test_an_explicit_wine_run_is_refused_on_a_wine_6_image(
     assert "wine-6.0.3" in captured.err
     assert "cannot push the app" in captured.err
     assert "device area stays black" in captured.err
-    assert "24.04" in captured.err and "22.04" in captured.err
-    assert "native is the supported driver here" in captured.err
+    assert "Ubuntu 24.04" in captured.err and "Wine 9.0" in captured.err
+    assert "RUNNER_BASE_IMAGE" in captured.err
 

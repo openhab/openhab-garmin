@@ -8,7 +8,7 @@
 # source/test.
 #
 # Requirements (see tests/docs/unit-tests.md):
-#   - the pinned Connect IQ SDK 9.3.0. The SDK is never committed; point
+#   - the pinned Connect IQ SDK 9.3.1. The SDK is never committed; point
 #     CIQ_SDK_ROOT (or CIQ_SDK_PATH) at it. The default is the newest
 #     $HOME/.Garmin/ConnectIQ/Sdks/connectiq-sdk-*.
 #   - java, python3, openssl, wine and an X display (Xvfb is fine).
@@ -78,7 +78,7 @@ resolve_sdk() {
     return 1
 }
 
-sdk="$( resolve_sdk )" || die "no Connect IQ SDK found. Set CIQ_SDK_ROOT to the 9.3.0 SDK (see tests/docs/sdk.md)."
+sdk="$( resolve_sdk )" || die "no Connect IQ SDK found. Set CIQ_SDK_ROOT to the 9.3.1 SDK (see tests/docs/sdk.md)."
 first_file() { for path in "$@"; do [ -f "$path" ] && { printf '%s\n' "$path"; return 0; }; done; return 1; }
 first_dir() { for path in "$@"; do [ -d "$path" ] && { printf '%s\n' "$path"; return 0; }; done; return 1; }
 
@@ -88,7 +88,7 @@ monkeydo="$( first_file "$sdk/linux/bin/monkeydo" "$sdk/bin/monkeydo" )" \
     || die "no monkeydo under $sdk (expected linux/bin/monkeydo or bin/monkeydo)"
 simulator="$( first_file "$sdk/windows/bin/simulator.exe" "$sdk/bin/simulator.exe" )" \
     || die "no simulator.exe under $sdk (expected windows/bin/simulator.exe or bin/simulator.exe)"
-pinned="$( cat "$repo_root/tests/config/sdk.version" )"
+pinned="$( sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$repo_root/tests/config/sdk.version" | head -n 1 )"
 installed="$( cat "$sdk/version.txt" 2>/dev/null || cat "$sdk/bin/version.txt" 2>/dev/null || echo "unknown" )"
 [ "$installed" = "$pinned" ] || die "SDK version mismatch: pinned $pinned, found $installed at $sdk"
 

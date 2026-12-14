@@ -4,7 +4,8 @@ Three defects from the live runs live in these two files and none of them needs
 Docker to keep it fixed:
 
 - the headless JRE had no ``libharfbuzz``, so every ``monkeyc`` invocation died
-  with ``UnsatisfiedLinkError`` when it loaded the AWT font manager;
+  with ``UnsatisfiedLinkError`` when it loaded the AWT font manager, and on
+  24.04 the headless JRE also lacks ``libawt_xawt.so``;
 - ``monkeyc`` rewrites ``$SDK/bin/default.jungle``, so a read-only SDK mount at
   the path the compiler uses cannot work. The entrypoint copies the mount to a
   writable path instead of making the mount writable;
@@ -62,12 +63,14 @@ def test_font_and_key_packages_are_installed() -> None:
         "fontconfig",
         "openssl",
         "default-jre",
-        # Wine, the fallback driver, and the native simulator's runtime. Both
-        # sets must be in one image while the fallback exists.
+        # Wine, the second driver, and the native simulator's runtime. Both
+        # sets must be in one image.
         "wine",
         "wine64",
-        "libgtk-3-0",
-        "libwebkit2gtk-4.0-37",
+        "libgtk-3-0t64",
+        "libwebkit2gtk-4.1-0",
+        "libsoup-3.0-0",
+        "libsm6",
         "libsecret-1-0",
         "libnotify4",
         "libusb-1.0-0",
@@ -80,9 +83,9 @@ def test_font_and_key_packages_are_installed() -> None:
 def test_the_jre_carries_awt_for_the_svg_rasteriser() -> None:
     """monkeyc rasterises SVG through Batik, which initialises AWT.
 
-    On 22.04 ``libawt_xawt.so`` is only in the non-headless JRE; the headless
-    package made every resource compile fail with UnsatisfiedLinkError. The
-    build runs the shared check, which covers both the font manager and AWT.
+    Measured on 24.04's default-jre 21: the headless JRE does not ship
+    ``libawt_xawt.so``, the non-headless one does. The build runs the shared
+    check, which covers both the font manager and AWT.
     """
     text = _dockerfile()
     assert re.search(r"^\s+default-jre \\$", text, re.MULTILINE)
@@ -103,15 +106,17 @@ def test_the_image_smoke_checks_both_drivers() -> None:
     text = _dockerfile()
     smoke = text[text.index("RUN wine --version") :]
     assert "libgtk-3.so.0" in smoke
-    assert "libwebkit2gtk-4.0.so.37" in smoke
+    assert "libwebkit2gtk-4.1.so.0" in smoke
+    assert "libsoup-3.0.so.0" in smoke
+    assert "libSM.so.6" in smoke
     assert "loaders.cache" in smoke
 
 
-def test_the_base_image_is_22_for_the_native_simulator() -> None:
-    """24.04 dropped webkit2gtk-4.0, so the native binary cannot run there."""
+def test_the_base_image_is_24_for_the_native_simulator() -> None:
+    """SDK 9.3.1 links webkit2gtk-4.1, which 24.04 ships (22.04 has only 4.0)."""
     text = _dockerfile()
-    assert re.search(r"^ARG RUNNER_BASE_IMAGE=ubuntu:22\.04$", text, re.MULTILINE)
-    assert compose_module.openhab_images()["runner_base"].tag == "22.04"
+    assert re.search(r"^ARG RUNNER_BASE_IMAGE=ubuntu:24\.04$", text, re.MULTILINE)
+    assert compose_module.openhab_images()["runner_base"].tag == "24.04"
 
 
 def test_image_fails_when_libfontmanager_cannot_resolve() -> None:

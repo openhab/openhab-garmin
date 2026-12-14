@@ -46,7 +46,10 @@ def make_repo(root: Path, version: str = "9.3.0") -> Path:
     (root / "tests" / "runner").mkdir(parents=True)
     (root / "tests" / "config").mkdir(parents=True)
     (root / "tests" / "runner" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-    (root / "tests" / "config" / "sdk.version").write_text(version + "\n", encoding="utf-8")
+    (root / "tests" / "config" / "sdk.version").write_text(
+        f"version = {version}\nsdk_archive = connectiq-sdk-lin-{version}-test\n",
+        encoding="utf-8",
+    )
     (root / "monkey.jungle").write_text("project.manifest = manifest.xml\n", encoding="utf-8")
     (root / "manifest.xml").write_text("<manifest/>\n", encoding="utf-8")
     return root

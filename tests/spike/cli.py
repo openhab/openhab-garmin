@@ -93,11 +93,11 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "The SDK is never committed or baked into an image. Point "
-            "CIQ_SDK_HOST_PATH (or --sdk) at a local SDK 9.3.0 with linux/bin/monkeyc, "
+            "CIQ_SDK_HOST_PATH (or --sdk) at a local SDK 9.3.1 with linux/bin/monkeyc, "
             "linux/bin/monkeydo and windows/bin/simulator.exe.\n\n"
             "Examples:\n"
             "  cd tests && python -m spike check\n"
-            "  cd tests && python -m spike run --sdk /opt/garmin/connectiq-sdk-9.3.0\n"
+            "  cd tests && python -m spike run --sdk /opt/garmin/connectiq-sdk-9.3.1\n"
             "  cd tests && python -m spike run --dry-run\n"
         ),
     )

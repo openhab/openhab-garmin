@@ -1063,14 +1063,14 @@ def test_missing_libraries_are_read_from_ldd_output() -> None:
         [
             "linux-vdso.so.1 (0x00007ffd)",
             "\tlibgtk-3.so.0 => /lib/x86_64-linux-gnu/libgtk-3.so.0 (0x00007f)",
-            "\tlibwebkit2gtk-4.0.so.37 => not found",
-            "\tlibjavascriptcoregtk-4.0.so.18 => not found",
-            "\tlibwebkit2gtk-4.0.so.37 => not found",
+            "\tlibwebkit2gtk-4.1.so.0 => not found",
+            "\tlibsoup-3.0.so.0 => not found",
+            "\tlibwebkit2gtk-4.1.so.0 => not found",
         ]
     )
     assert parse_missing_libraries(output) == (
-        "libwebkit2gtk-4.0.so.37",
-        "libjavascriptcoregtk-4.0.so.18",
+        "libwebkit2gtk-4.1.so.0",
+        "libsoup-3.0.so.0",
     )
     assert parse_missing_libraries("") == ()
     assert parse_missing_libraries("not a dynamic executable") == ()

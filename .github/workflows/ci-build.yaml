@@ -19,8 +19,48 @@ permissions:
   contents: read
 
 jobs:
+  # The compiler archive is ~215 MB and is fetched from Garmin, not committed
+  # (the licence forbids redistribution). This job pays for the download once
+  # per pinned archive, on a cache miss only; every device build restores the
+  # same cache entry instead of downloading its own copy.
+  sdk:
+    name: Cache the Connect IQ SDK
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        if: github.head_ref == ''
+        uses: actions/checkout@v7
+
+      - name: Checkout merge
+        if: github.head_ref != ''
+        uses: actions/checkout@v7
+        with:
+          ref: refs/pull/${{github.event.pull_request.number}}/merge
+
+      - name: Read the SDK archive pin
+        id: pin
+        run: |
+          set -o pipefail
+          archive="$(sed -n 's/^[[:space:]]*sdk_archive[[:space:]]*=[[:space:]]*//p' tests/config/sdk.version | head -n 1)"
+          if [ -z "$archive" ]; then
+            echo "::error::tests/config/sdk.version has no sdk_archive line"
+            exit 1
+          fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the SDK cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.Garmin/ConnectIQ/Sdks/${{ steps.pin.outputs.archive }}
+          key: ciq-sdk-${{ steps.pin.outputs.archive }}
+
+      - name: Fetch the SDK on a cache miss
+        run: './.github/scripts/monkeyc-build --fetch-only'
+
   build:
     name: CI Build (${{ matrix.device }})
+    needs: sdk
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 5
     strategy:
@@ -43,9 +83,11 @@ jobs:
       # below: github.head_ref is only set on pull_request events, so push and
       # workflow_dispatch always check out the default branch. The merge ref is
       # executed only on pull_request, whose cache scope is the pull request
-      # branch, and nothing here uses the Actions cache (no actions/cache and
-      # no setup-java cache input), so there is no cache entry to poison. This
-      # is a false positive; dismiss it rather than changing the build.
+      # branch. The cache restored below is the pinned compiler archive, keyed
+      # on the archive name from tests/config/sdk.version; a pull request can
+      # read the default branch's entry but cannot overwrite it, so there is no
+      # cache entry a pull request can poison for main. This remains a false
+      # positive; dismiss it rather than changing the build.
       - name: Checkout
         if: github.head_ref == ''
         uses: actions/checkout@v7
@@ -55,6 +97,23 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: refs/pull/${{github.event.pull_request.number}}/merge
+
+      - name: Read the SDK archive pin
+        id: pin
+        run: |
+          set -o pipefail
+          archive="$(sed -n 's/^[[:space:]]*sdk_archive[[:space:]]*=[[:space:]]*//p' tests/config/sdk.version | head -n 1)"
+          if [ -z "$archive" ]; then
+            echo "::error::tests/config/sdk.version has no sdk_archive line"
+            exit 1
+          fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the SDK cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.Garmin/ConnectIQ/Sdks/${{ steps.pin.outputs.archive }}
+          key: ciq-sdk-${{ steps.pin.outputs.archive }}
 
       - name: Set up Java ${{ matrix.java }}
         uses: actions/setup-java@v6
