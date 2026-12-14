@@ -88,8 +88,9 @@ ERROR: fenix7: Error occurred while processing application jungle file:
 `entrypoint.sh` copies `CIQ_SDK_MOUNT` to `CIQ_SDK_WORKDIR` (`/tmp/ciq-sdk`) and
 exports `CIQ_SDK_ROOT` to the copy before anything compiles. The copy is
 recreated on every container start, so a changed SDK is picked up by restarting
-the container. This is the same thing the repository's CI does (it copies the SDK
-into `$HOME/.Garmin/ConnectIQ` and git-ignores `Sdks/*/bin/default.jungle`).
+the container. The repository's CI does the same on the runner: `monkeyc-build`
+downloads the pinned SDK to `$HOME/.Garmin/ConnectIQ/Sdks/<archive>` and compiles
+from that writable copy (see [Building in CI](#building-in-ci)).
 
 `CIQ_SDK_ROOT` is also declared in the **image environment**, pointing at the
 copy. `docker exec` starts a new process from the image config and never sees
