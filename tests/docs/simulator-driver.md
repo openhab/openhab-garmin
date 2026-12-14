@@ -919,17 +919,18 @@ original Wine runs were produced with. Both drivers therefore work in one image.
   The first-input flake above is the open blocker (#446); do not read the default
   as a recommendation.
 
-**Measured on the 24.04 image with SDK 9.3.1 (fenix7, 2026-12-14).** `smoke` on
-`--driver wine` passed 4 of 5 scenarios; `smoke/launch-and-poll` failed only on
-the golden, because the Wine window is `409x600` and the committed golden is a
-native `446x607` capture. Native `smoke` passed 4 of 5 and `regression` passed 7
-of 9 (2 skipped for the dev profile); the only native failures were golden
-comparisons in which the 260x260 app canvas was pixel-identical and every
-differing pixel lay in the simulator's bottom status strip (809 px in
-`smoke/launch-and-poll`, 765 px in `regression/unsupported-widget`, both inside
-`(84,589) 238x13`). Restoring Wine also required accepting the openbox frame in
-the pointer guard: the frame is larger than the client, so the old check refused
-every click while the app was pushed and polling normally.
+**Measured on the 24.04 image with SDK 9.3.1 (fenix7, 2026-12-14).** Before the
+goldens were re-captured, native `smoke` failed only `smoke/launch-and-poll` and
+`regression` only `unsupported-widget`, both on the golden: 809 and 765 px of
+270,722, every differing pixel inside the simulator's bottom status strip at
+`(84,589) 238x13`, with the 260x260 app canvas pixel-identical. Two independent
+launches produce identical strips (diff 0 over the whole window), so both goldens
+were re-captured and are not flaky. `--driver wine` runs `smoke` with the golden
+waived visibly (goldens are native-owned, see "Driver status"); a Wine run is a
+behavioural cross-check, not a pixel verdict. Restoring Wine also required
+accepting the openbox frame in the pointer guard: the frame is larger than the
+client, so the old check refused every click while the app was pushed and polling
+normally.
 
 `python -m e2e simulator-probe --driver native --prg <built.prg>` runs the menu
 experiment and the mode restarts in one go, in **your own container** (a restart

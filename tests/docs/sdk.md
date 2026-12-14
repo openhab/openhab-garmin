@@ -314,6 +314,11 @@ CodeQL's high-severity cache-poisoning alert objects to, and restricting the key
 would not remove the surface. The pinned SHA-256 is what makes an unverified
 download from a URL safe to compile with.
 
+Measured on a GitHub-hosted `ubuntu-24.04` runner at this change: the download,
+the SHA-256 check and the extraction added **~1.6 s** to the `fenix847mm` job
+(23:02:10.81 -> 23:02:12.39 UTC on 2026-12-14), so a cache was not worth its
+attack surface.
+
 ## Checking your setup
 
 ```bash

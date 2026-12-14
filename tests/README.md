@@ -484,13 +484,16 @@ run, so the results are not attributable to the app).
   scenario by scenario, so a claim "covered" is backed by a run on whichever driver was
   in use at the time.
 
-  **Measured on the 24.04 runner with SDK 9.3.1: the app canvas is unchanged, the
-  window chrome is not.** `smoke/launch-and-poll` differs by 809 of 270,722 pixels
-  (0.2988%, allowed 0.20%) and `regression/unsupported-widget` by 765 (0.2826%); all
-  of those pixels lie in the simulator's bottom status strip at `(84,589) 238x13`,
-  and the 260x260 device canvas differs by **0** pixels in both. No golden was
-  re-captured: the comparison is recorded here and the re-capture decision is open.
-  A Wine run cannot satisfy either golden at all: its window is `409x600`.
+  **Re-captured on the 24.04 runner with SDK 9.3.1: the app canvas was unchanged,
+  the window chrome was not.** Before the re-capture, `smoke/launch-and-poll`
+  differed by 809 of 270,722 pixels (0.2988%, allowed 0.20%) and
+  `regression/unsupported-widget` by 765 (0.2826%); every differing pixel lay in
+  the simulator's bottom status strip at `(84,589) 238x13`, and the 260x260 device
+  canvas differed by **0** pixels in both. Two independent launches then agreed
+  exactly over the whole window (diff 0), so the strip is static in this build and
+  the re-capture cannot become a flaky golden. A Wine run does not compare against
+  these at all: goldens are native-owned and a Wine run waives them visibly (see
+  [docs/scenarios.md](docs/scenarios.md)).
 
   **Menu flake, stated so nobody reads it as a broken test.** The native menu
   accelerator either opens the menu on the first attempt or not at all in that run
