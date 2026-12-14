@@ -914,6 +914,10 @@ original Wine runs were produced with. Both drivers therefore work in one image.
   with Wine 6.0.x is still refused up front, and the driver appends the same
   diagnosis to the `app-ready` error, so a 6.0.x push failure keeps reading as
   Wine's limit.
+- **`native` is the CLI default, but not yet verified as reliable.** Its window
+  comes up when the simulator runs in place (446x700 for fenix7 on this build).
+  The first-input flake above is the open blocker (#446); do not read the default
+  as a recommendation.
 
 **Measured on the 24.04 image with SDK 9.3.1 (fenix7, 2026-12-14).** `smoke` on
 `--driver wine` passed 4 of 5 scenarios; `smoke/launch-and-poll` failed only on
@@ -926,10 +930,6 @@ differing pixel lay in the simulator's bottom status strip (809 px in
 `(84,589) 238x13`). Restoring Wine also required accepting the openbox frame in
 the pointer guard: the frame is larger than the client, so the old check refused
 every click while the app was pushed and polling normally.
-- **`native` is the CLI default, but not yet verified as reliable.** Its window
-  comes up when the simulator runs in place (446x700 for fenix7 on this build).
-  The first-input flake above is the open blocker (#446); do not read the default
-  as a recommendation.
 
 `python -m e2e simulator-probe --driver native --prg <built.prg>` runs the menu
 experiment and the mode restarts in one go, in **your own container** (a restart
