@@ -269,18 +269,20 @@ the Connect IQ store key, it is never committed and it is never reused.
 
 ## Version pinning
 
-`tests/config/sdk.version` pins two things:
+`tests/config/sdk.version` pins three things:
 
 ```text
 version = 9.3.1
 sdk_archive = connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
+sdk_sha256 = 3547bb543c276a1bdf9a5c28638ebec83cb473cd92174994c2e08297882488f4
 ```
 
 `version` is what the runner validates against the mounted SDK's `version.txt`;
 a mismatch is a hard error that names both versions. `sdk_archive` is the Garmin
 archive the same SDK is published as. It carries the release build stamp, so it
 cannot be derived from the version: CI builds both the download URL and the
-`$HOME/.Garmin/ConnectIQ/Sdks/<archive>` directory from it.
+`$HOME/.Garmin/ConnectIQ/Sdks/<archive>` directory from it. `sdk_sha256` is the
+archive's SHA-256, checked before extraction; bump all three together.
 
 Bump both lines deliberately and in the same change as any app behaviour that depends
 on the new SDK. Record why in the commit message: the harness exists to make
@@ -296,18 +298,21 @@ therefore downloads
 https://developer.garmin.com/downloads/connect-iq/sdks/<sdk_archive>.zip
 ```
 
-into a temporary file, extracts the eight compiler files from its `bin/`
+into a temporary file and verifies it against `sdk_sha256` **before** extracting
+anything. It then extracts the eight compiler files from the archive's `bin/`
 directory (`monkeyc`, `monkeybrains.jar`, `api.db`, `api.debug.xml`, `api.mir`,
 `compilerInfo.xml`, `projectInfo.xml`, `version.txt`) and checks the extracted
 `version.txt` against the pin. It only downloads when that directory is absent,
-fails with the URL in the message when the download fails, and has no vendored
-fallback. The archive is fetched from Garmin and never redistributed by us,
-which is why this is preferable to committing the compiler.
+fails with the URL in the message when the download fails (and with the actual
+digest when the archive is not the pinned one), and has no vendored fallback.
+The archive is fetched from Garmin and never redistributed by us, which is why
+this is preferable to committing the compiler.
 
-The `sdk` job in `.github/workflows/ci-build.yaml` pays for the download once per
-pinned archive and saves it under `~/.Garmin/ConnectIQ/Sdks/<archive>` with
-`actions/cache`, keyed on the archive name; the device builds restore that entry
-and do not download their own copies.
+Every device job downloads and verifies its own copy. There is deliberately **no
+`actions/cache`**: a pull-request-triggered workflow that writes a cache is what
+CodeQL's high-severity cache-poisoning alert objects to, and restricting the key
+would not remove the surface. The pinned SHA-256 is what makes an unverified
+download from a URL safe to compile with.
 
 ## Checking your setup
 

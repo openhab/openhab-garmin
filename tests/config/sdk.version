@@ -14,6 +14,9 @@
 # https://developer.garmin.com/downloads/connect-iq/sdks/connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325.zip
 # is 215,565,117 bytes and holds the compiler under `bin/` (monkeyc,
 # monkeybrains.jar, api.db, api.debug.xml, api.mir, compilerInfo.xml,
-# projectInfo.xml, version.txt).
+# projectInfo.xml, version.txt). CI verifies the download against
+# `sdk_sha256` before extracting it; an unverified archive from a URL is not
+# something to compile with.
 version = 9.3.1
 sdk_archive = connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
+sdk_sha256 = 3547bb543c276a1bdf9a5c28638ebec83cb473cd92174994c2e08297882488f4

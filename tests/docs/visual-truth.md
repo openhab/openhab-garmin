@@ -693,6 +693,13 @@ capture set, the policy is deliberately narrow:
   native build: the device screen is pixel-identical, but the window chrome is
   not (409×600 under Wine; **446×607 native** for fenix7 on the current build,
   which is what the committed `fenix7` goldens are).
+- **Goldens belong to the native driver; there is no Wine golden set.** A Wine
+  run is a **behavioural** cross-check on the independent Windows simulator
+  build, not a pixel verdict. When the driver is not `native`, a golden step
+  records `golden <name>: skipped (goldens are captured on the native driver;
+  wine has different window chrome)` and the step is **skipped**, never passed.
+  A green Wine run must not be read as visual verification, and the waiver is
+  never a tolerance change.
 - The first capture is taken with `--update-goldens`, reviewed by a human, and
   committed. The review record names the reviewer, the simulator version and
   the string bundle version.

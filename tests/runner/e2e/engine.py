@@ -1222,6 +1222,16 @@ class ScenarioRunner:
                 )
             if not context.driver.supports_screenshots:
                 notes.append(f"golden {name}: skipped (driver has no real screenshots)")
+            elif self.driver_name != "native":
+                # Goldens are captured on the native driver only. The Wine window
+                # is a different size (409x600 against native's 446x607) and has
+                # different chrome, so a Wine run is a behavioural cross-check,
+                # never a pixel verdict. The note keeps the waiver visible in the
+                # step rather than reading as a pass (tests/docs/visual-truth.md).
+                notes.append(
+                    f"golden {name}: skipped (goldens are captured on the native "
+                    "driver; wine has different window chrome)"
+                )
             else:
                 golden_path = context.goldens_dir / context.device.id / f"{name}.png"
                 self._require_view(context, golden["expect"], name)

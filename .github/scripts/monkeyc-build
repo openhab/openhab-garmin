@@ -28,13 +28,14 @@ die() {
   exit 1
 }
 
-# The SDK pin carries the version *and* the Garmin archive name. The archive
-# name includes the release build stamp, so it cannot be derived from the
-# version; both the download URL and the target directory come from it, and CI
-# caches the directory under its name (tests/config/sdk.version).
+# The SDK pin carries the version, the Garmin archive name and its SHA-256.
+# The archive name includes the release build stamp, so it cannot be derived
+# from the version; both the download URL and the target directory come from it
+# (tests/config/sdk.version).
 PIN_FILE="tests/config/sdk.version"
 SDK_VERSION="$( sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
 SDK_ARCHIVE="$( sed -n 's/^[[:space:]]*sdk_archive[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
+SDK_SHA256="$( sed -n 's/^[[:space:]]*sdk_sha256[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
 SDK_ROOT="$HOME/.Garmin/ConnectIQ/Sdks/$SDK_ARCHIVE"
 SDK_URL="https://developer.garmin.com/downloads/connect-iq/sdks/$SDK_ARCHIVE.zip"
 MONKEYC_COMPILER="$SDK_ROOT/bin/monkeyc"
@@ -54,20 +55,22 @@ SDK_BIN_FILES=(
   version.txt
 )
 
-# Fetches the SDK only when it is not already present, so a warm CI cache costs
-# nothing and a cold one pays the 215 MB once per version. There is no fallback
-# to a vendored copy: a failed download fails the build with the URL in the
-# message.
+# Downloads the SDK when it is not already present and verifies it against the
+# pinned SHA-256 before anything is extracted. There is no cache and no
+# fallback to a vendored copy: each job pays for its own download (measured
+# cost is in tests/docs/sdk.md) and a failed or altered download fails the
+# build with the URL in the message.
 ensure_sdk() {
   [ -n "$SDK_VERSION" ] || die "$PIN_FILE has no 'version = ...' line"
   [ -n "$SDK_ARCHIVE" ] || die "$PIN_FILE has no 'sdk_archive = ...' line"
+  [ -n "$SDK_SHA256" ] || die "$PIN_FILE has no 'sdk_sha256 = ...' line"
 
   if [ -s "$SDK_ROOT/bin/version.txt" ] && [ -s "$MONKEYC_COMPILER" ]; then
     echo -e "${BLUE}Connect IQ SDK ${SDK_VERSION} is already at ${SDK_ROOT}${NOCOLOR}"
     return 0
   fi
 
-  local work installed
+  local work actual installed
   work="$( mktemp -d )"
   echo -e "${BLUE}Downloading Connect IQ SDK ${SDK_VERSION} ...${NOCOLOR}"
   echo "  $SDK_URL"
@@ -79,6 +82,15 @@ ensure_sdk() {
 The compiler archive is fetched from Garmin at build time and is never part of
 this repository. Check that the runner can reach developer.garmin.com, and that
 'sdk_archive' in $PIN_FILE names a published archive."
+  fi
+
+  if ! printf '%s  %s\n' "$SDK_SHA256" "$work/sdk.zip" | sha256sum -c - > /dev/null; then
+    actual="$( sha256sum "$work/sdk.zip" | cut -d ' ' -f 1 )"
+    rm -rf "$work"
+    die "the Connect IQ SDK archive from
+  $SDK_URL
+has SHA-256 $actual, but $PIN_FILE pins $SDK_SHA256.
+Refusing to compile with an archive that is not the pinned one."
   fi
 
   mkdir -p "$SDK_ROOT/bin"
@@ -155,22 +167,15 @@ with open(output, 'w', encoding='utf-8', newline='\n') as generated:
 PY
 }
 
-FETCH_ONLY=0
 case "${1:-}" in
-  --fetch-only) FETCH_ONLY=1 ;;
+  --fetch-only) die "the --fetch-only mode was removed with the CI cache; every job downloads and verifies the archive itself" ;;
   "") ;;
-  *) die "unknown argument '$1' (accepted: --fetch-only)" ;;
+  *) die "unknown argument '$1'" ;;
 esac
 
 echo -e "${BLUE}Current working directory: $(pwd)${NOCOLOR}"
 
 ensure_sdk
-if [ "$FETCH_ONLY" -eq 1 ]; then
-  # The cache-seeding job in .github/workflows/ci-build.yaml only needs the SDK
-  # on disk; it must not pay for a key or a build.
-  echo -e "${BLUE}Connect IQ SDK ${SDK_VERSION} is ready at ${SDK_ROOT}${NOCOLOR}"
-  exit 0
-fi
 
 # Create a temporary developer key required by the MonkeyC compiler
 echo -en "${BLUE}Creating developer key ...${NOCOLOR}"

@@ -673,6 +673,7 @@ def _golden_context(tmp_path: Path, difference, *, lines=(GLANCE, MENU)):
     """A runner and context whose capture is ``difference`` px from the glance."""
     runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
     runner.log = lambda message: None
+    runner.driver_name = "native"
     driver = _GlanceMeasuredDriver(difference)
     from e2e.trace import TraceLog
 
@@ -793,6 +794,25 @@ def test_a_painted_capture_that_matches_is_not_called_unpainted(
 
     assert status == "passed"
     assert "matches" in message
+
+
+def test_a_wine_golden_step_is_skipped_with_a_visible_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Wine run is behavioural only: the golden is waived, never silently passed."""
+    runner, context, actual = _golden_context(tmp_path, 4244)
+    runner.driver_name = "wine"
+    context.driver.supports_screenshots = True
+    _stub_golden_pixels(monkeypatch)
+
+    status, message, artifacts = runner._do_assert(_golden_step(), context)
+
+    assert status == "skipped"
+    assert "skipped (goldens are captured on the native driver" in message
+    assert "wine has different window chrome" in message
+    assert artifacts == [], "a waived golden produces no pixel artifact"
+    golden = context.goldens_dir / "fenix7" / "homepage.png"
+    assert not golden.exists(), "a Wine capture must never be written as a golden"
 
 # ---------------------------------------------------------------------------
 # content guard: an unpainted window must never become a baseline
