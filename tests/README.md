@@ -32,7 +32,7 @@ This directory is the foundation tracked by
 | Device matrix covering all 17 build variants from `monkey.jungle` and `manifest.xml` | approved in [#366](https://github.com/openhab/openhab-garmin/issues/366); enforced by `runner/tests/test_variants.py` |
 | Protocol-tier scenarios (shim trace + `E2E:` trace events) | ready; need the debug trace build from [#364](https://github.com/openhab/openhab-garmin/issues/364) |
 | Connect IQ unit-test tier (`source/test`, run by `tests/unit/run`) | pilot: 18 tests over sitemap parsing, error classification and element parameters. Compiled by the existing device matrix (it already passes `--unit-test`); verified on the guest (18/18 PASS on fenix7, about two minutes). See [docs/unit-tests.md](docs/unit-tests.md). |
-| Wine simulator driver | **the second driver, on Wine 9.0.** The 24.04 runner carries both simulator builds, so a native failure can be cross-checked on the independent Windows build instead of inferred. A custom base with Wine 6.0.x is still refused (`--driver wine` exits 2, naming the black device area). Goldens are per driver: a Wine window is `409x600`, a native one `446x607`, so a capture from one never satisfies the other. See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-wine-90-and-the-measured-2204-limit). |
+| Wine simulator driver | **the second driver, on Wine 9.0.** The 24.04 runner carries both simulator builds, so a native failure can be cross-checked on the independent Windows build instead of inferred. Measured at the 9.3.1 move: `smoke` passed 4 of 5, and the fifth failed only on the golden, because a Wine window is `409x600` and the committed golden is a native `446x607` capture. A custom base with Wine 6.0.x is still refused (`--driver wine` exits 2, naming the black device area). See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-wine-90-and-the-measured-2204-limit). |
 | Native (GTK) simulator driver | **the CLI default, but not yet proven reliable.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Contract rows through `stop` and a golden have passed, and the full regression suite passed 8/8 once; repeated runs at the same head lose the first press or the launch about one run in three, and every harness-side mechanism is excluded (see the measured-reliability paragraph in [docs/simulator-driver.md](docs/simulator-driver.md#measured-reliability-read-this-before-trusting-a-green-run) and #446). A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run**; see the retry policy in the run instructions. |
 | Golden capture (drive-and-look) | `smoke/launch-and-poll` captures and compares a reviewed golden on the guest (`golden homepage: matches`), with the device font pack required at capture time and the expected view checked against the live trace. A golden detects drift on one simulator build; it does not prove the render is correct on a device. See [docs/scenarios.md](docs/scenarios.md) and [docs/visual-truth.md](docs/visual-truth.md). |
 | Wine feasibility spike | ready to run on an approved Linux host with Docker and the SDK (see [spike/README.md](spike/README.md), issue [#370](https://github.com/openhab/openhab-garmin/issues/370)) |
@@ -483,6 +483,14 @@ run, so the results are not attributable to the app).
   the coverage table summarises across both drivers and does not distinguish them
   scenario by scenario, so a claim "covered" is backed by a run on whichever driver was
   in use at the time.
+
+  **Measured on the 24.04 runner with SDK 9.3.1: the app canvas is unchanged, the
+  window chrome is not.** `smoke/launch-and-poll` differs by 809 of 270,722 pixels
+  (0.2988%, allowed 0.20%) and `regression/unsupported-widget` by 765 (0.2826%); all
+  of those pixels lie in the simulator's bottom status strip at `(84,589) 238x13`,
+  and the 260x260 device canvas differs by **0** pixels in both. No golden was
+  re-captured: the comparison is recorded here and the re-capture decision is open.
+  A Wine run cannot satisfy either golden at all: its window is `409x600`.
 
   **Menu flake, stated so nobody reads it as a broken test.** The native menu
   accelerator either opens the menu on the first attempt or not at all in that run

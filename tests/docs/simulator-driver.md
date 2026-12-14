@@ -152,7 +152,7 @@ Issue #446 measured three defects, all below the harness:
 | status | **CLI default; the three #446 defects are measured and handled as above** | second driver: Wine 9.0, an independent simulator build |
 | runner base | Ubuntu **24.04** (SDK 9.3.1 needs `webkit2gtk-4.1` and `libsoup-3.0`) | Ubuntu **24.04** (Wine 9.0) |
 | connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
-| on this image | works | `--driver wine` runs the same corpus on the Windows build |
+| on this image | works | runs; only the per-driver golden stops a scenario (measured: 4 of 5 `smoke`) |
 
 Both drivers share one image again. SDK 9.3.1's native binary links `webkit2gtk-4.1`
 and `libsoup-3.0`, which 24.04 ships, and 24.04 also ships Wine 9.0, so a native
@@ -914,6 +914,18 @@ original Wine runs were produced with. Both drivers therefore work in one image.
   with Wine 6.0.x is still refused up front, and the driver appends the same
   diagnosis to the `app-ready` error, so a 6.0.x push failure keeps reading as
   Wine's limit.
+
+**Measured on the 24.04 image with SDK 9.3.1 (fenix7, 2026-12-14).** `smoke` on
+`--driver wine` passed 4 of 5 scenarios; `smoke/launch-and-poll` failed only on
+the golden, because the Wine window is `409x600` and the committed golden is a
+native `446x607` capture. Native `smoke` passed 4 of 5 and `regression` passed 7
+of 9 (2 skipped for the dev profile); the only native failures were golden
+comparisons in which the 260x260 app canvas was pixel-identical and every
+differing pixel lay in the simulator's bottom status strip (809 px in
+`smoke/launch-and-poll`, 765 px in `regression/unsupported-widget`, both inside
+`(84,589) 238x13`). Restoring Wine also required accepting the openbox frame in
+the pointer guard: the frame is larger than the client, so the old check refused
+every click while the app was pushed and polling normally.
 - **`native` is the CLI default, but not yet verified as reliable.** Its window
   comes up when the simulator runs in place (446x700 for fenix7 on this build).
   The first-input flake above is the open blocker (#446); do not read the default
