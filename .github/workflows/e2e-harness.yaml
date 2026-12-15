@@ -39,7 +39,7 @@ jobs:
       # tests/runner/pyproject.toml declares requires-python >= 3.10; 3.12 is
       # the version used by the runner and shim base images.
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -111,7 +111,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
