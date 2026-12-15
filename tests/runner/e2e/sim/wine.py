@@ -1566,18 +1566,18 @@ def wine_60_push_hint(version: Optional[str]) -> str:
     """Extra diagnosis when a Wine 6.0.x build cannot push the app, else "".
 
     Measured on 22.04: Wine 6.0.3 starts the simulator and maps its window,
-    ``monkeydo`` connects, and the app is never pushed — no console output, no
+    ``monkeydo`` connects, and the app is never pushed - no console output, no
     ``CIQ_LOG.YML``, and the device area stays black. That is a Wine limitation,
-    not an app or PRG defect, and the native driver is the supported path on
-    that base.
+    not an app or PRG defect. The runner base no longer uses that Wine (24.04
+    ships 9.0), so this only fires for a custom ``RUNNER_BASE_IMAGE``.
     """
     if not version or not version.startswith("wine-6.0"):
         return ""
     return (
-        "\nThis is the measured Wine 6.0.x failure on the 22.04 base: the "
+        "\nThis is the measured Wine 6.0.x failure on a Wine 6.0 base: the "
         "simulator starts and its window appears, `monkeydo` connects, and the "
         "app is never pushed (no console output, no CIQ_LOG.YML, the device area "
-        "stays black). Wine 6.0.x is not a usable driver there; run with "
+        "stays black). Wine 6.0.x is not a usable driver; run with "
         "`--driver native`, which is the supported driver. Do not read this as "
         "an app or PRG defect."
     )
@@ -3410,6 +3410,16 @@ class WineSimulatorDriver(SimulatorDriver):
         point is inside the simulator window, so the click lands on it. A point
         outside still fails, so this does not reintroduce the blind-click pass
         the guard exists to prevent.
+
+        A reparenting window manager (the image runs openbox, which the native
+        driver's menu accelerator needs) introduces a second, different case:
+        XQueryPointer reports the root's immediate child, which is the **frame**
+        around the simulator, not the client. The frame is larger than the
+        client, so "the pointer window lies inside the simulator" cannot pass.
+        It is accepted only when the simulator window lies inside that frame
+        *and* the click point is inside the simulator: XQueryPointer returns the
+        topmost root child, so no other window covers the point, and the click
+        cannot land on chrome.
         """
         if str(pointer_window) == str(window):
             return
@@ -3452,6 +3462,23 @@ class WineSimulatorDriver(SimulatorDriver):
                 "own child window (Wine creates several per process)"
             )
             return
+        if (
+            pointer_x is not None
+            and pointer_y is not None
+            and self._window_inside(str(pointer_window), window)
+        ):
+            try:
+                geometry = self._geometry(window)
+            except DriverError:
+                geometry = {}
+            if geometry and point_inside(geometry, pointer_x, pointer_y):
+                self._record(
+                    f"note: the pointer is over window {pointer_window}, the "
+                    f"window-manager frame around the simulator window {window}; "
+                    f"the point ({pointer_x},{pointer_y}) is inside the "
+                    "simulator, so the click lands on it"
+                )
+                return
         raise DriverError(
             f"the pointer is over window {pointer_window}, not the simulator "
             f"window {window} (pid {simulator_pid!r} vs {pointer_pid!r}), and its "

@@ -32,7 +32,7 @@ This directory is the foundation tracked by
 | Device matrix covering all 17 build variants from `monkey.jungle` and `manifest.xml` | approved in [#366](https://github.com/openhab/openhab-garmin/issues/366); enforced by `runner/tests/test_variants.py` |
 | Protocol-tier scenarios (shim trace + `E2E:` trace events) | ready; need the debug trace build from [#364](https://github.com/openhab/openhab-garmin/issues/364) |
 | Connect IQ unit-test tier (`source/test`, run by `tests/unit/run`) | pilot: 18 tests over sitemap parsing, error classification and element parameters. Compiled by the existing device matrix (it already passes `--unit-test`); verified on the guest (18/18 PASS on fenix7, about two minutes). See [docs/unit-tests.md](docs/unit-tests.md). |
-| Wine simulator driver | **retired as the default and supported only on a 24.04 runner.** It needs Ubuntu 24.04, where the native driver cannot run (24.04 dropped `webkit2gtk-4.0`); this image is 22.04, so `--driver wine` here exits 2 by design, naming Wine 6.0.3 and the black device area. Kept selectable because the 24.04 host cannot run `native`, and its history is what the committed results before the migration were produced with. See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image). |
+| Wine simulator driver | **the second driver, on Wine 9.0.** The 24.04 runner carries both simulator builds, so a native failure can be cross-checked on the independent Windows build instead of inferred. Measured at the 9.3.1 move: `smoke` passed 4 of 5, and the fifth failed only on the golden, because a Wine window is `409x600` and the committed golden is a native `446x607` capture. A custom base with Wine 6.0.x is still refused (`--driver wine` exits 2, naming the black device area). See [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-wine-90-and-the-measured-2204-limit). |
 | Native (GTK) simulator driver | **the CLI default, but not yet proven reliable.** The same contract on `linux/bin/simulator`, plus the simulator's own menu, which is the only way to change connection mode **while the app runs**. Contract rows through `stop` and a golden have passed, and the full regression suite passed 8/8 once; repeated runs at the same head lose the first press or the launch about one run in three, and every harness-side mechanism is excluded (see the measured-reliability paragraph in [docs/simulator-driver.md](docs/simulator-driver.md#measured-reliability-read-this-before-trusting-a-green-run) and #446). A GTK popup is rasterised slowly under llvmpipe and the menu accelerator is unreliable per **run**; see the retry policy in the run instructions. |
 | Golden capture (drive-and-look) | `smoke/launch-and-poll` captures and compares a reviewed golden on the guest (`golden homepage: matches`), with the device font pack required at capture time and the expected view checked against the live trace. A golden detects drift on one simulator build; it does not prove the render is correct on a device. See [docs/scenarios.md](docs/scenarios.md) and [docs/visual-truth.md](docs/visual-truth.md). |
 | Wine feasibility spike | ready to run on an approved Linux host with Docker and the SDK (see [spike/README.md](spike/README.md), issue [#370](https://github.com/openhab/openhab-garmin/issues/370)) |
@@ -117,13 +117,14 @@ The dedicated E2E VM keeps the licensed assets outside the checkout:
 
 | What | Where | Wired by |
 | --- | --- | --- |
-| Connect IQ SDK | `/home/ansible/ciq-sdk-9.3.0` | `CIQ_SDK_HOST_PATH` in `tests/compose/.env` |
+| Connect IQ SDK | `/home/ansible/ciq-sdk-9.3.1` | `CIQ_SDK_HOST_PATH` in `tests/compose/.env` |
+| Device definitions | `/home/ansible/ciq-sdk-9.3.1/windows/Devices` | `CIQ_DEVICES_HOST_PATH` in `tests/compose/.env` |
 | Device font pack | `/home/ansible/.Garmin/ConnectIQ/Fonts` | `CIQ_FONTS_HOST_PATH` in `tests/compose/.env` |
 
-Both variables must be **present and non-empty**: Compose mounts them read-only
+All three variables must be **present and non-empty**: Compose mounts them read-only
 into the runner, and an absent `CIQ_FONTS_HOST_PATH` mounts an empty directory, so
 the container fails with a font message that looks like a missing pack. `preflight`
-reports both (`sdk.fonts-env` names the guest path when the variable is unset).
+reports them (`sdk.fonts-env` names the guest path when the variable is unset).
 
 ## Host preflight
 
@@ -267,7 +268,7 @@ dev** — neither run alone is a pass. See
 ```bash
 cd tests/compose
 cp .env.example .env
-export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0   # or edit .env
+export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.1   # or edit .env
 
 cd ../runner
 python -m pip install -r requirements.txt
@@ -465,11 +466,11 @@ run, so the results are not attributable to the app).
   `null`. `native` is the only driver that can change the connection mode while
   the app runs, but its input reliability is still open (first press or launch
   lost about one run in three; see #446 and the measured-reliability paragraph in
-  the driver docs). `wine` needs an Ubuntu **24.04** runner,
-  because `native` needs 22.04 (24.04 dropped `webkit2gtk-4.0`) and the two cannot
-  share an image; on this 22.04 image `--driver wine` exits 2 by design, naming
-  Wine 6.0.3 and the black device area (see
-  [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-on-the-2204-image)).
+  the driver docs). `wine` is the **second driver** on the same 24.04 image
+  (Wine 9.0), used to cross-check a native failure on the independent Windows
+  simulator build; a custom base with Wine 6.0.x still exits 2, naming the black
+  device area (see
+  [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-wine-90-and-the-measured-2204-limit)).
 
   **Goldens are per driver.** `fenix7/homepage.png` and
   `fenix7/unsupported-widget-error.png` are **native captures, `446×607`**, taken on the
@@ -482,6 +483,17 @@ run, so the results are not attributable to the app).
   the coverage table summarises across both drivers and does not distinguish them
   scenario by scenario, so a claim "covered" is backed by a run on whichever driver was
   in use at the time.
+
+  **Re-captured on the 24.04 runner with SDK 9.3.1: the app canvas was unchanged,
+  the window chrome was not.** Before the re-capture, `smoke/launch-and-poll`
+  differed by 809 of 270,722 pixels (0.2988%, allowed 0.20%) and
+  `regression/unsupported-widget` by 765 (0.2826%); every differing pixel lay in
+  the simulator's bottom status strip at `(84,589) 238x13`, and the 260x260 device
+  canvas differed by **0** pixels in both. Two independent launches then agreed
+  exactly over the whole window (diff 0), so the strip is static in this build and
+  the re-capture cannot become a flaky golden. A Wine run does not compare against
+  these at all: goldens are native-owned and a Wine run waives them visibly (see
+  [docs/scenarios.md](docs/scenarios.md)).
 
   **Menu flake, stated so nobody reads it as a broken test.** The native menu
   accelerator either opens the menu on the first attempt or not at all in that run
@@ -555,7 +567,7 @@ escalation window, and writes a per-criterion verdict.
 
 ```bash
 cd tests
-CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0 python -m spike run
+CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.1 python -m spike run
 ```
 
 The result is `tests/artifacts/spike/verdict.json` and `verdict.md`; both mark
@@ -808,7 +820,7 @@ digests:
 | --- | --- | --- |
 | stable | `openhab/openhab:5.2.5-debian` | current stable release, the default target |
 | dev | `openhab/openhab:5.3.0.M5-debian` | next milestone, opt-in; breaking changes appear here first |
-| runner base | `ubuntu:22.04` | One image carries both drivers: Wine for the fallback and the GTK/WebKit stack for `--driver native` (24.04 dropped `webkit2gtk-4.0`). Moving the base also moved Wine from 24.04's 9.0 to 22.04's 6.0.3, a named risk in [docs/simulator-driver.md](docs/simulator-driver.md#the-native-driver-and-the-connection-transition); the image smoke-checks `wine --version` and the GTK/WebKit libraries at build time |
+| runner base | `ubuntu:24.04` | One image carries both drivers: the SDK 9.3.1 native simulator needs `webkit2gtk-4.1` and `libsoup-3.0`, and 24.04 also ships Wine 9.0, the version the original Wine runs were produced with. A custom base with Wine 6.0.x is refused, a named limit in [docs/simulator-driver.md](docs/simulator-driver.md#driver-status-wine-90-and-the-measured-2204-limit); the image smoke-checks `wine --version` and the GTK/WebKit/soup/SM libraries at build time |
 | shim base | `python:3.12-slim-bookworm` | stdlib-only shim |
 
 `python -m e2e pin-images --write` copies those pins into `tests/compose/.env`

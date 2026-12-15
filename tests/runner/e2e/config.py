@@ -56,13 +56,26 @@ def read_key_value_file(path: Path) -> Dict[str, str]:
 
 
 def read_sdk_version(path: Path = SDK_VERSION_FILE) -> str:
-    """Return the pinned Connect IQ SDK version, e.g. ``9.3.0``."""
-    if not path.is_file():
-        raise ConfigError(f"missing SDK version file: {path}")
-    version = path.read_text(encoding="utf-8").strip()
+    """Return the pinned Connect IQ SDK version, e.g. ``9.3.1``."""
+    version = read_key_value_file(path).get("version")
     if not version:
-        raise ConfigError(f"{path} is empty")
+        raise ConfigError(f"{path}: missing key version")
     return version
+
+
+def read_sdk_archive(path: Path = SDK_VERSION_FILE) -> str:
+    """Return the pinned Garmin archive name CI downloads, e.g.
+    ``connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325``.
+
+    The archive carries the release build stamp, so it is pinned next to the
+    version instead of being derived from it: CI builds the URL and the
+    ``$HOME/.Garmin/ConnectIQ/Sdks/<archive>`` directory from this value, and a
+    guess would silently point at a different SDK.
+    """
+    archive = read_key_value_file(path).get("sdk_archive")
+    if not archive:
+        raise ConfigError(f"{path}: missing key sdk_archive")
+    return archive
 
 
 @dataclass(frozen=True)

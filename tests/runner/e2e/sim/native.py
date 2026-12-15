@@ -29,10 +29,11 @@ replaces ``wine`` as the default. Until then ``wine`` stays the default and
 
 Setup requirements (from ``tests/docs/simulator-driver.md``, all load-bearing):
 
-* ubuntu:22.04 — 24.04 dropped ``webkit2gtk-4.0``, which the binary links. The
-  runner base is pinned to 22.04 for that reason, and `prepare` checks ``ldd``
-  so a custom base without the 4.0 stack fails with the library names instead of
-  an opaque start failure;
+* ubuntu:24.04: the SDK 9.3.1 binary links ``webkit2gtk-4.1`` and
+  ``libsoup-3.0``, which 24.04 ships (SDK 9.3.0's ``webkit2gtk-4.0`` pinned the
+  image to 22.04, whose Wine cannot push the app). `prepare` checks ``ldd`` so
+  a custom base without that stack fails with the library names instead of an
+  opaque start failure;
 * a regenerated gdk-pixbuf ``loaders.cache``, or the first draw aborts on an
   Adwaita SVG;
 * ``XDG_DATA_DIRS=/usr/local/share:/usr/share``, ``GTK_THEME=Adwaita`` and
@@ -414,14 +415,17 @@ def locate_canvas(
 #: which under Wine it cannot.
 NATIVE_TOOLS = ("xdotool", "xwininfo", "xdpyinfo", "import", "convert", "identify")
 
-#: The libraries the native binary needs. Ubuntu 22.04 is the image base because
-#: it still ships ``libwebkit2gtk-4.0``, which 24.04 dropped. This list feeds the
-#: ``ldd`` message, so a *custom* ``RUNNER_BASE_IMAGE`` without the 4.0 stack
-#: fails with the missing library and these package names instead of an opaque
-#: start failure; the default base is already correct.
+#: The libraries the native binary needs. Ubuntu 24.04 is the image base because
+#: it ships ``libwebkit2gtk-4.1``, ``libsoup-3.0`` and Wine 9.0, which the SDK
+#: 9.3.1 simulator and the ``wine`` driver both need. This list feeds the
+#: ``ldd`` message, so a *custom* ``RUNNER_BASE_IMAGE`` without that stack fails
+#: with the missing library and these package names instead of an opaque start
+#: failure; the default base is already correct.
 NATIVE_PACKAGES = (
-    "libgtk-3-0",
-    "libwebkit2gtk-4.0-37",
+    "libgtk-3-0t64",
+    "libwebkit2gtk-4.1-0",
+    "libsoup-3.0-0",
+    "libsm6",
     "libsecret-1-0",
     "libnotify4",
     "libusb-1.0-0",
@@ -523,7 +527,7 @@ def strip_changed(
 def parse_missing_libraries(ldd_output: str) -> Tuple[str, ...]:
     """Library names ``ldd`` reported as ``not found``, in order, deduplicated.
 
-    ``ldd`` prints ``libwebkit2gtk-4.0.so.37 => not found``; the name before the
+    ``ldd`` prints ``libwebkit2gtk-4.1.so.0 => not found``; the name before the
     arrow is what a package search needs. A line without an arrow but containing
     ``not found`` is kept whole, so an unusual output is still reported.
     """
@@ -839,10 +843,11 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _verify_runtime_libraries(self, binary: Path) -> None:
         """Fail before a start when the image lacks the native build's libraries.
 
-        The runner base is pinned to ``ubuntu:22.04`` because the binary links
-        ``webkit2gtk-4.0``, which 24.04 dropped. A custom ``RUNNER_BASE_IMAGE``
-        can still be wrong, so ``ldd`` names exactly what is missing — the
-        difference between an actionable image change and a mystery.
+        The runner base is pinned to ``ubuntu:24.04`` because the SDK 9.3.1
+        binary links ``webkit2gtk-4.1`` and ``libsoup-3.0``. A custom
+        ``RUNNER_BASE_IMAGE`` can still be wrong, so ``ldd`` names exactly what
+        is missing — the difference between an actionable image change and a
+        mystery.
         """
         ldd = shutil.which("ldd")
         if ldd is None:
@@ -868,9 +873,9 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             raise DriverError(
                 "the native simulator cannot start: these shared libraries are "
                 "missing:\n  " + "\n  ".join(missing) + "\n"
-                "The native build requires an ubuntu:22.04 base (24.04 dropped "
-                "webkit2gtk-4.0) with: " + ", ".join(NATIVE_PACKAGES) + ".\n"
-                "The runner image is pinned to 22.04 for this reason; check "
+                "The native build requires an ubuntu:24.04 base with: "
+                + ", ".join(NATIVE_PACKAGES) + ".\n"
+                "The runner image is pinned to 24.04 for this reason; check "
                 "RUNNER_BASE_IMAGE in tests/compose/.env if this base was "
                 "overridden. See tests/docs/simulator-driver.md."
             )

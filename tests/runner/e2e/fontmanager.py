@@ -4,7 +4,7 @@
 live failures motivated this module:
 
 - a missing ``libharfbuzz`` broke every compile on the first live run;
-- on Ubuntu 22.04, ``default-jre-headless`` has no ``libawt_xawt.so``, so
+- on Ubuntu 24.04 (as on 22.04), ``default-jre-headless`` has no ``libawt_xawt.so``, so
   ``monkeyc``'s SVG rasteriser (Batik initialises AWT) died with
   ``UnsatisfiedLinkError`` after the image had looked healthy.
 
@@ -34,7 +34,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 LIBRARY_NAME = "libfontmanager.so"
 
 #: Library the AWT check is about. Batik's ``CursorManager`` initialises AWT, and
-#: AWT on Linux loads this; Ubuntu 22.04 ships it only in the non-headless JRE.
+#: AWT on Linux loads this; Ubuntu 24.04 ships it only in the non-headless JRE.
 AWT_LIBRARY_NAME = "libawt_xawt.so"
 
 #: Libraries the JVM resolves itself before anything is loaded. ``libjvm.so``
@@ -168,7 +168,7 @@ def check_awt(
 ) -> Tuple[bool, str]:
     """Check ``libawt_xawt.so``, which Batik's AWT initialisation loads.
 
-    Ubuntu 22.04 ships it only in the non-headless JRE. Without the file,
+    Ubuntu 24.04 ships it only in the non-headless JRE. Without the file,
     ``monkeyc`` fails a resource compile with ``UnsatisfiedLinkError`` long
     after the image looked healthy, so the build names it here.
     """

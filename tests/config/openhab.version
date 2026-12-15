@@ -30,16 +30,18 @@ dev_digest = sha256:13e6f9d6c998167d33dea93bc7579150af1200c5ad60c5d5cb6d785c7975
 # Base images of the images this repository builds. Pinned for the same reason:
 # a silent base-image change is indistinguishable from an app regression.
 #
-# The runner base is 22.04 because the native (GTK) simulator links
-# libwebkit2gtk-4.0, which Ubuntu 24.04 dropped. It carries both drivers'
-# packages: Wine for the fallback and the GTK/WebKit stack for `--driver native`.
-# Moving the base also moved Wine from Ubuntu 24.04's 9.0 to 22.04's 6.0.3; that
-# is a named risk in tests/docs/simulator-driver.md, not a silent change.
-# Resolved on 2026-11-28.
+# The runner base is 24.04 because the SDK 9.3.1 native (GTK) simulator links
+# libwebkit2gtk-4.1 and libsoup-3.0, which 24.04 ships and 22.04 does not. It
+# carries both drivers' packages: Wine 9.0 for the second driver and the
+# GTK/WebKit stack for `--driver native`. Resolving the digest on 24.04 also
+# restores Wine 9.0, the version the original Wine runs were produced with
+# (22.04 ships 6.0.3, which cannot push the app; that is a measured limit in
+# tests/docs/simulator-driver.md, not a silent change).
+# Resolved on 2026-12-14 (the shim base digest was refreshed in the same pass).
 runner_base_repository = ubuntu
-runner_base_tag = 22.04
-runner_base_digest = sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+runner_base_tag = 24.04
+runner_base_digest = sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 shim_base_repository = python
 shim_base_tag = 3.12-slim-bookworm
-shim_base_digest = sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+shim_base_digest = sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64

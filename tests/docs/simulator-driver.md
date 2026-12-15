@@ -149,15 +149,17 @@ Issue #446 measured three defects, all below the harness:
 
 | | `native` | `wine` |
 | --- | --- | --- |
-| status | **CLI default; the three #446 defects are measured and handled as above** | retired as the default; selectable on a 24.04 runner |
-| runner base | Ubuntu **22.04** (needs `webkit2gtk-4.0`, which 24.04 dropped) | Ubuntu **24.04** (where `native` cannot run) |
+| status | **CLI default; the three #446 defects are measured and handled as above** | second driver: Wine 9.0, an independent simulator build |
+| runner base | Ubuntu **24.04** (SDK 9.3.1 needs `webkit2gtk-4.1` and `libsoup-3.0`) | Ubuntu **24.04** (Wine 9.0) |
 | connection mode while the app runs | the simulator's own menu | not possible: the popups are drawn inside the window |
-| on this image | works | `--driver wine` exits 2 by design |
+| on this image | works | runs; only the per-driver golden stops a scenario (measured: 4 of 5 `smoke`) |
 
-The two cannot share one image, so "which driver" is now a property of the runner as well
-as of the flag. On this 22.04 image an explicit `--driver wine` fails with the message
-quoted under "Driver status on the 22.04 image", which names Wine 6.0.3, the black device
-area and the 24.04 requirement.
+Both drivers share one image again. SDK 9.3.1's native binary links `webkit2gtk-4.1`
+and `libsoup-3.0`, which 24.04 ships, and 24.04 also ships Wine 9.0, so a native
+failure can be cross-checked on the Windows simulator build instead of inferred. A
+custom `RUNNER_BASE_IMAGE` that brings Wine 6.0.x back is refused by `--driver wine`
+with the measured message quoted under "Driver status: Wine 9.0 and the measured
+22.04 limit".
 
 ### Consequences that must be stated, not assumed
 
@@ -282,8 +284,8 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | Method | Status | Notes |
 | --- | --- | --- |
 | `prepare` | implemented | Validates the external tools and copies the PRG. Runs before anything touches Wine. |
-| `start` | implemented; **cannot push the app under Wine 6.0.x (22.04)** | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. On the 22.04 image Wine 6.0.x maps the window but never pushes the app; see "Driver status on the 22.04 image". |
-| `wait_ready` | implemented; fails fast on the Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
+| `start` | implemented; on Wine 9.0 the app is pushed | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. A Wine 6.0.x base maps the window but never pushes the app; see "Driver status: Wine 9.0 and the measured 22.04 limit". |
+| `wait_ready` | implemented; fails fast on a Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
 | `launch` | implemented, retries until the app responds | Page down, then select, with `windowfocus` before every key, an unmapped primer key after a focus change (native), a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Native sends **one** page-down (`launch_downs = 1`); Wine sends two because it does not prime and its window drops the first key. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
 | `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
@@ -801,7 +803,7 @@ on devices emulating Connect IQ 3.4.5, 5.2.0 and 6.0.3 alike.
 (`CIQ Simulator - <device> (6.0.3)`) is the **emulated device runtime**, taken
 from `Devices/<device>/compiler.json` `connectIQVersion` (fenix7 5.2.0,
 fenix847mm 6.0.3, fenix9pro47mm 6.0.3, fenix6pro 3.4.5, edge540 6.0.0); it is not
-the simulator's build. The maintainer runs SDK 9.3.0 exactly as we do, so
+the simulator's build. The maintainer runs the same SDK, so
 installing an older SDK cannot test anything — that experiment is withdrawn. The
 driver now logs the emulated runtime from `compiler.json` at start, so the title
 number cannot be misread again.
@@ -836,7 +838,7 @@ re-reads the ini.
 
 The simulator **has** a menu bar: `File`, `Settings`, `Simulation`,
 `Data Fields`, `adb Connection`, `Help`. Measured on 2026-11-28 against the SDK
-9.3.0 Windows build (the binary the guest runs under Wine), with the Win32 API:
+9.3.0 Windows build, with the Win32 API:
 
 | Measurement | Result |
 | --- | --- |
@@ -887,33 +889,48 @@ Two drivers can select the connection state, and one can change it under the app
 | start in BLE / Wi-Fi / offline (`simulator.ini`) | yes | yes |
 | relaunch in another start-up mode (`restart_in_mode`) | yes | yes |
 | `E2E:CONNECTION` asserted at start | yes | yes |
-| **push the app and run a scenario, on the 22.04 image** | **no: Wine 6.0.x cannot push the app (measured)** | yes (window and menu measured; contract re-run pending) |
+| **push the app and run a scenario, on the 24.04 image** | yes: Wine 9.0 pushes the app (see "Driver status: Wine 9.0 and the measured 22.04 limit") | yes (window and menu measured; contract re-run pending) |
 | change the mode **while the app runs** | no | yes (`set_connection_mode`) |
 | menu probe report | yes (diagnostic) | yes (and popups are X windows) |
 
-### Driver status on the 22.04 image
+### Driver status: Wine 9.0 and the measured 22.04 limit
 
-The image moved to 22.04 so the native simulator can run at all, which also
-moved Wine from 9.0 to 6.0.3. Measured on the VM at `f70e7a7`, Wine 6.0.3
-starts the simulator and maps its window, `monkeydo` connects, and the app is
-never pushed: no console output, no `CIQ_LOG.YML`, and the captured device area
-stays 260x260 uniform black. Two runs, fresh and existing prefix, same result.
+The image was on 22.04 only because SDK 9.3.0's native simulator linked
+`webkit2gtk-4.0`, which 24.04 dropped. That base shipped Wine 6.0.3, and at
+`f70e7a7` it was measured failing: the simulator starts and maps its window,
+`monkeydo` connects, and the app is never pushed - no console output, no
+`CIQ_LOG.YML`, and the captured device area stays 260x260 uniform black (two
+runs, fresh and existing prefix). That measurement is why `--driver wine`
+exited 2 instead of spending the readiness budget on a known failure.
 
-- **Wine 6.0.3 on 22.04 is not a usable fallback.** No WineHQ repository was
-  added: the target is the native driver, and re-validating a corpus we intend
-  to retire is cost without a payoff. If native later fails the corpus for a
-  driver reason, WineHQ's `wine-stable` (pinned by version) is the revisit, with
-  that failure as the justification.
-- **`run` defaults to `native`, so this failure is only reachable on purpose.** An
-  explicit `--driver wine` checks `wine --version` and exits 2 with the measured
-  description - Wine 6.0.3, the black device area, and the 24.04 requirement - instead of
-  spending the readiness budget on a known failure. The driver also appends the same
-  diagnosis to the `app-ready` error when it detects 6.0.x, so a 24.04 runner that
-  upgrades Wine still reports precisely what happened.
+SDK 9.3.1 removed the constraint: its native simulator links `webkit2gtk-4.1`
+and `libsoup-3.0`, which 24.04 has, and 24.04 ships Wine 9.0 - the version the
+original Wine runs were produced with. Both drivers therefore work in one image.
+
+- **`run` still defaults to `native`.** It is the only driver that can change
+  connection mode while the app runs, and the base move does not change that.
+- **`--driver wine` is the independent cross-check.** A native failure can be
+  reproduced on the Windows simulator build instead of inferred. A custom base
+  with Wine 6.0.x is still refused up front, and the driver appends the same
+  diagnosis to the `app-ready` error, so a 6.0.x push failure keeps reading as
+  Wine's limit.
 - **`native` is the CLI default, but not yet verified as reliable.** Its window
   comes up when the simulator runs in place (446x700 for fenix7 on this build).
   The first-input flake above is the open blocker (#446); do not read the default
   as a recommendation.
+
+**Measured on the 24.04 image with SDK 9.3.1 (fenix7, 2026-12-14).** Before the
+goldens were re-captured, native `smoke` failed only `smoke/launch-and-poll` and
+`regression` only `unsupported-widget`, both on the golden: 809 and 765 px of
+270,722, every differing pixel inside the simulator's bottom status strip at
+`(84,589) 238x13`, with the 260x260 app canvas pixel-identical. Two independent
+launches produce identical strips (diff 0 over the whole window), so both goldens
+were re-captured and are not flaky. `--driver wine` runs `smoke` with the golden
+waived visibly (goldens are native-owned, see "Driver status"); a Wine run is a
+behavioural cross-check, not a pixel verdict. Restoring Wine also required
+accepting the openbox frame in the pointer guard: the frame is larger than the
+client, so the old check refused every click while the app was pushed and polling
+normally.
 
 `python -m e2e simulator-probe --driver native --prg <built.prg>` runs the menu
 experiment and the mode restarts in one go, in **your own container** (a restart
@@ -1519,12 +1536,14 @@ directory names the driver, so a verdict is never ambiguous.
 
 ### Getting a window under Xvfb
 
-Ubuntu 22.04 is required: 24.04 dropped `webkit2gtk-4.0`, and `ldd` reports 12
-missing libraries there. With the following the count is 0:
+The SDK 9.3.0 binary required Ubuntu 22.04: 24.04 dropped `webkit2gtk-4.0`, and
+`ldd` reported 12 missing libraries there. SDK 9.3.1 links `webkit2gtk-4.1` and
+`libsoup-3.0`, so 24.04 works; with the following the count is 0 (measured with
+`ldd linux/bin/simulator`):
 
 | Purpose | Packages |
 | --- | --- |
-| simulator runtime | `libgtk-3-0 libwebkit2gtk-4.0-37 libsecret-1-0 libnotify4 libusb-1.0-0 librsvg2-common` |
+| simulator runtime | `libgtk-3-0t64 libwebkit2gtk-4.1-0 libsoup-3.0-0 libsm6 libsecret-1-0 libnotify4 libusb-1.0-0 librsvg2-common` |
 | display and capture | `xvfb x11-utils x11-xkb-utils xauth xdotool imagemagick` |
 | `monkeydo` (`monkeybrains.jar`) | `default-jre-headless` |
 
@@ -1637,7 +1656,7 @@ driver's X11, monkeydo and instrumentation code (both push the app with
 | process environment | `DISPLAY`, `XDG_DATA_DIRS`, `GTK_THEME=Adwaita`, `GDK_BACKEND=x11` |
 | app data cleared | the `GARMIN/APPS/DATA` and `TEMP` leaves are deleted before each app launch, and `GARMIN/APPS/SETTINGS` **before the simulator process starts**, below the **measured** root `$TMPDIR/com.garmin.connectiq` (on the VM: `/tmp/com.garmin.connectiq`) and below `$HOME/.Garmin/ConnectIQ` for a build that keeps them there; each path is logged. The store must go before the simulator exists: deleting it under a running process crashes the app in `Properties.getValue`. With no process running, the simulator recreates `<APP>.SET` from the PRG's compiled properties at push. `GARMIN/Settings` and `LOGS` are never **deleted**: the first is device state and the log is the crash evidence. The tree is the same shape as Wine's prefix tree, and `/tmp` survives a container restart (not a recreate) |
 | runtime log | `CIQ_LOG.YML` below the persistence root or `$HOME/.Garmin/ConnectIQ`, classified like the Wine one |
-| pointer guard | a native GTK top-level has no input child, so `xdotool getmouselocation` can report window 0 under a pointer that is inside it. For native the rectangle decides in that case; a point **outside** the window still fails, so the guard is not skipped and the blind-click pass it prevents cannot come back |
+| pointer guard | a native GTK top-level has no input child, so `xdotool getmouselocation` can report window 0 under a pointer that is inside it. For native the rectangle decides in that case; a point **outside** the window still fails, so the guard is not skipped and the blind-click pass it prevents cannot come back. Under Wine the pointer resolves to the openbox **frame** around the simulator (measured: a 411x611 frame around the 409x600 client); the frame is accepted only when it contains the simulator window **and** the click point is inside the simulator rectangle, so chrome and a covering window still fail |
 | capture | `import -window <id>` returns **one black colour** for the native GTK window (measured: 1 colour against 203 in a root capture). `screenshot()` captures the root and crops the simulator window rectangle out of it, and refuses a single-colour result: a uniform capture cannot support a pixel verdict |
 | device canvas | **measured** after the app is up, not taken from `display.location` (that is art space, and the declared rectangle lands on window background). The detector finds the screen-sized region with the most non-background pixels and uses it for taps, declared hit areas and cropping; `E2E_NATIVE_SCREEN_RECT=x,y,width,height` pins it. The measured size must equal the device's declared screen, and a failure reports the window size, the background colour and the capture path |
 | launch sequence | the keydown/keyup **hold** is tried first: on the VM, plain XTEST key taps did nothing and the hold opened the app. The rotation is the two keyboard variants only — the mouse variants were removed at `70ca006` because a held MENU from them opens a menu over the glance (see "The launch uses the keyboard only") |
@@ -2491,19 +2510,15 @@ Compose mounts the pack read-only at `/opt/ciq-fonts` from
 
 ### Verdict and cost
 
-The native driver is written and opt-in (`--driver native`); it is not the
-default yet. Wine stays the default until the native driver has passed the
-contract and the same corpus on the VM, because a driver that has not launched
-an app is not evidence — and on this image Wine cannot launch one at all
-(measured, see "Driver status on the 22.04 image"). The image cost is now paid
-rather than deferred: the runner base moved to `ubuntu:22.04` so the native
-driver can run, and the move changed Wine from 9.0 to 6.0.3, which turned out to
-be unusable for the app push. Dropping Wine
-entirely would still remove the `i386` architecture and
-`wine/wine32:i386/wine64` — roughly the bulk of the 2.8 GB image — leaving the
-22.04 base, the GTK/WebKit packages and the same X tools. `monkeyc`, the unit
-tests, the fixtures and the compose pins are unaffected by that later step;
-only the `wine` driver would need a Wine image of its own.
+The native driver is the CLI default. Wine is the second driver, restored by the
+move to 24.04 with SDK 9.3.1, so a native failure can be checked on an
+independent simulator build. The image cost is paid rather than deferred: the
+base is `ubuntu:24.04`, which carries the `webkit2gtk-4.1`/`libsoup-3.0` stack
+for `native` and Wine 9.0 for `wine` in one image. Dropping Wine would remove the
+`i386` architecture and `wine/wine32:i386/wine64` - roughly the bulk of the
+2.8 GB image - but there would then be no second simulator to cross-check
+against. `monkeyc`, the unit tests, the fixtures and the compose pins do not
+depend on either driver's packages.
 
 What did change for the visual tier: goldens can be captured from either host,
 so "goldens must come from Windows" is retired — but the three committed goldens

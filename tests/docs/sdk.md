@@ -8,6 +8,11 @@ Garmin's Connect IQ SDK agreement does not permit redistribution. Therefore:
 - no image built from this repository contains SDK files;
 - the operator downloads the SDK, or mounts an archive they already have.
 
+One exception is the CI compiler, which is fetched at build time rather than
+mounted: `.github/scripts/monkeyc-build` downloads the pinned Garmin archive into
+the runner's `$HOME` and extracts only the compiler files. It is never copied
+into the repository or an image; see [Building in CI](#building-in-ci).
+
 The harness reads the SDK location from `CIQ_SDK_HOST_PATH` on the host and mounts
 it read-only at `/opt/ciq-sdk` (`CIQ_SDK_MOUNT` inside the container). It cannot
 use the mount directly: `monkeyc` rewrites `$SDK/bin/default.jungle`, and the
@@ -83,8 +88,9 @@ ERROR: fenix7: Error occurred while processing application jungle file:
 `entrypoint.sh` copies `CIQ_SDK_MOUNT` to `CIQ_SDK_WORKDIR` (`/tmp/ciq-sdk`) and
 exports `CIQ_SDK_ROOT` to the copy before anything compiles. The copy is
 recreated on every container start, so a changed SDK is picked up by restarting
-the container. This is the same thing the repository's CI does (it copies the SDK
-into `$HOME/.Garmin/ConnectIQ` and git-ignores `Sdks/*/bin/default.jungle`).
+the container. The repository's CI does the same on the runner: `monkeyc-build`
+downloads the pinned SDK to `$HOME/.Garmin/ConnectIQ/Sdks/<archive>` and compiles
+from that writable copy (see [Building in CI](#building-in-ci)).
 
 `CIQ_SDK_ROOT` is also declared in the **image environment**, pointing at the
 copy. `docker exec` starts a new process from the image config and never sees
@@ -263,18 +269,61 @@ the Connect IQ store key, it is never committed and it is never reused.
 
 ## Version pinning
 
-`tests/config/sdk.version` pins the SDK version (currently `9.3.0`). A mismatch is a
-hard error that names both versions.
+`tests/config/sdk.version` pins three things:
 
-Bump it deliberately and in the same change as any app behaviour that depends on the
-new SDK. Record why in the commit message: the harness exists to make regressions
-visible, and a floating SDK would make "it passed last week" meaningless.
+```text
+version = 9.3.1
+sdk_archive = connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
+sdk_sha256 = 3547bb543c276a1bdf9a5c28638ebec83cb473cd92174994c2e08297882488f4
+```
+
+`version` is what the runner validates against the mounted SDK's `version.txt`;
+a mismatch is a hard error that names both versions. `sdk_archive` is the Garmin
+archive the same SDK is published as. It carries the release build stamp, so it
+cannot be derived from the version: CI builds both the download URL and the
+`$HOME/.Garmin/ConnectIQ/Sdks/<archive>` directory from it. `sdk_sha256` is the
+archive's SHA-256, checked before extraction; bump all three together.
+
+Bump both lines deliberately and in the same change as any app behaviour that depends
+on the new SDK. Record why in the commit message: the harness exists to make
+regressions visible, and a floating SDK would make "it passed last week"
+meaningless.
+
+### Building in CI
+
+A GitHub-hosted runner has no operator SDK to mount. `.github/scripts/monkeyc-build`
+therefore downloads
+
+```text
+https://developer.garmin.com/downloads/connect-iq/sdks/<sdk_archive>.zip
+```
+
+into a temporary file and verifies it against `sdk_sha256` **before** extracting
+anything. It then extracts the eight compiler files from the archive's `bin/`
+directory (`monkeyc`, `monkeybrains.jar`, `api.db`, `api.debug.xml`, `api.mir`,
+`compilerInfo.xml`, `projectInfo.xml`, `version.txt`) and checks the extracted
+`version.txt` against the pin. It only downloads when that directory is absent,
+fails with the URL in the message when the download fails (and with the actual
+digest when the archive is not the pinned one), and has no vendored fallback.
+The archive is fetched from Garmin and never redistributed by us, which is why
+this is preferable to committing the compiler.
+
+Every device job downloads and verifies its own copy. There is deliberately **no
+`actions/cache`**: a pull-request-triggered workflow that writes a cache is what
+CodeQL's high-severity cache-poisoning alert objects to, and restricting the key
+would not remove the surface. The pinned SHA-256 is what makes an unverified
+download from a URL safe to compile with.
+
+Measured on a GitHub-hosted `ubuntu-24.04` runner at this change: the download,
+the SHA-256 check and the extraction added **~1.6 s** to the `fenix847mm` job
+(23:02:10.81 -> 23:02:12.39 UTC on 2026-12-14), so a cache was not worth its
+attack surface.
 
 ## Checking your setup
 
 ```bash
 cd tests/runner
-export CIQ_SDK_ROOT=/opt/garmin/connectiq-sdk-9.3.0   # or CIQ_SDK_PATH
+export CIQ_SDK_ROOT=/opt/garmin/connectiq-sdk-9.3.1   # or CIQ_SDK_PATH
 export CIQ_FONTS_HOST_PATH=/home/<user>/.Garmin/ConnectIQ/Fonts   # or link-fonts
 python -m e2e sdk-check
 python -m e2e link-devices
@@ -301,7 +350,9 @@ tools. See [simulator-driver.md](simulator-driver.md) for the driver itself.
 - Do not commit the device font pack either: it is licensed Garmin content.
   Mount it (`CIQ_FONTS_HOST_PATH`) or copy it into the environment.
 - Do not add an SDK download step to a Dockerfile: the SDK must arrive at run time,
-  from the operator's own licence holder.
+  from the operator's own licence holder. (CI downloads it into the runner's
+  `$HOME` at build time, never into the repository or an image; see
+  [Building in CI](#building-in-ci).)
 - Do not mount the SDK read-write to work around the compiler writing into it;
   the entrypoint copy exists for that, and it keeps the mounted download intact.
 - Do not pin a "latest" SDK tag: the version pin is part of the test definition.

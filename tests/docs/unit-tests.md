@@ -65,7 +65,7 @@ Consequences worth knowing:
 - **A test that needs a device-specific API must be guarded.** Every device
   compiles every test. Today all tests use device-independent APIs; a future
   test that does not must be excluded per device via `monkey.jungle`.
-- Verified locally with the committed reduced SDK, Java 25, typecheck 3 and
+- Verified locally with the pinned SDK, Java 25, typecheck 3 and
   `--warn`: **fenix6pro, venu2, venu3, fenix847mm, edge540** all build with
   `--unit-test`. Those are the five devices of the CI build matrix.
 - The test build must **not** pass `--release` (the compiler refuses), which is
@@ -262,7 +262,7 @@ Notes on the pilot data:
 | Item | State |
 | --- | --- |
 | Compile gate | **free and already there**: `ci-build.yaml` builds five devices with `--unit-test`, so the tests are typechecked on every PR |
-| Run job | **not possible on GitHub-hosted runners**: no simulator binary in the reduced SDK, no Wine, and the full SDK may not be redistributed or downloaded in CI |
+| Run job | **not possible on GitHub-hosted runners**: the compiler is downloaded there, but the simulator binary is not, and there is no Wine or X display |
 | Run cost on the guest | **measured: about two minutes** for build + 18 tests (fenix7). A full fenix847mm unit-test compile alone is ~7 s on the authoring machine; add simulator start (Wine, ~10–20 s) and the tests. |
 | Failure output | `tests/unit/out/monkeydo.log`, `compiler.log`, `simulator.log` |
 
@@ -281,7 +281,7 @@ SDK copy the entrypoint already made.
 # host
 git clone https://github.com/openhab/openhab-garmin.git /home/ansible/pr-unit
 cd /home/ansible/pr-unit && git checkout <your-branch>
-export CIQ_SDK_ROOT=/path/to/connectiq-sdk-lin-9.3.0-2026-10-20-95888f262
+export CIQ_SDK_ROOT=/path/to/connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
 export DISPLAY=:99          # the Xvfb the E2E driver already uses
 tests/unit/run
 
@@ -375,7 +375,7 @@ belongs to the E2E tier or to a follow-up issue.
 
 ## Executed and not executed
 
-**Executed here** (Windows workstation, committed reduced SDK, Java 25):
+**Executed here** (Windows workstation, pinned SDK, Java 25):
 
 - `monkeyc --unit-test --typecheck 3 --warn` for fenix6pro, venu2, venu3,
   fenix847mm and edge540: all `BUILD SUCCESSFUL`.

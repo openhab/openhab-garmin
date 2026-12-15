@@ -1,1 +1,22 @@
-9.3.0
+# Pin for the Connect IQ SDK the harness compiles and runs against.
+#
+# `version` is what the E2E runner validates against the mounted SDK's
+# `version.txt`; a mismatch is a hard error (tests/docs/sdk.md, "Version
+# pinning"). Bump it deliberately, with the change that depends on it.
+#
+# `sdk_archive` is the archive Garmin publishes the same SDK as. It carries the
+# release build stamp, so it moves with the version. CI derives both the
+# download URL (`.../sdks/<sdk_archive>.zip`) and the
+# `$HOME/.Garmin/ConnectIQ/Sdks/<sdk_archive>` directory from this line; the
+# archive is fetched from Garmin at build time and is never committed or
+# redistributed by this repository.
+#
+# https://developer.garmin.com/downloads/connect-iq/sdks/connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325.zip
+# is 215,565,117 bytes and holds the compiler under `bin/` (monkeyc,
+# monkeybrains.jar, api.db, api.debug.xml, api.mir, compilerInfo.xml,
+# projectInfo.xml, version.txt). CI verifies the download against
+# `sdk_sha256` before extracting it; an unverified archive from a URL is not
+# something to compile with.
+version = 9.3.1
+sdk_archive = connectiq-sdk-lin-9.3.1-2026-12-07-7ab200325
+sdk_sha256 = 3547bb543c276a1bdf9a5c28638ebec83cb473cd92174994c2e08297882488f4

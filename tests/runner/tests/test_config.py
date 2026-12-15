@@ -7,6 +7,7 @@ coverage itself is checked in ``test_variants.py``.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,12 @@ import yaml
 from e2e.config import (
     ConfigError,
     Device,
+    SDK_VERSION_FILE,
     default_device_id,
     find_device,
     load_devices,
+    read_key_value_file,
+    read_sdk_archive,
     read_sdk_version,
 )
 
@@ -183,4 +187,20 @@ def test_duplicate_device_ids_are_rejected(tmp_path: Path) -> None:
 def test_sdk_version_is_pinned() -> None:
     version = read_sdk_version()
     assert version.count(".") == 2
-    assert version == "9.3.0"
+    assert version == "9.3.1"
+
+
+def test_the_sdk_archive_carries_the_build_stamp() -> None:
+    """CI derives the download URL and directory from this, so it must be whole."""
+    archive = read_sdk_archive()
+    assert re.fullmatch(
+        r"connectiq-sdk-lin-\d+\.\d+\.\d+-\d{4}-\d{2}-\d{2}-[0-9a-f]{9}", archive
+    ), archive
+    assert read_sdk_version() in archive
+
+
+def test_the_sdk_archive_digest_is_pinned() -> None:
+    """CI refuses an archive whose SHA-256 is not this value."""
+    values = read_key_value_file(SDK_VERSION_FILE)
+    digest = values.get("sdk_sha256", "")
+    assert re.fullmatch(r"[0-9a-f]{64}", digest), digest

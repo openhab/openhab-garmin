@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from e2e.config import read_sdk_version
 from e2e.sdk import (
     ENV_DEVICES_ROOT,
     ENV_VARS,
@@ -131,8 +132,9 @@ def test_directory_that_does_not_exist_is_explained(tmp_path: Path) -> None:
 
 
 def test_expected_version_defaults_to_the_pin(tmp_path: Path) -> None:
-    layout = inspect_sdk(_sdk(tmp_path / "sdk", version="9.3.0"))
-    assert layout.version == "9.3.0"
+    pinned = read_sdk_version()
+    layout = inspect_sdk(_sdk(tmp_path / "sdk", version=pinned))
+    assert layout.version == pinned
 
 
 # ---------------------------------------------------------------------------

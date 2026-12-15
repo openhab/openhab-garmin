@@ -283,7 +283,7 @@ Recorded so the proposal is not re-opened without numbers:
 | OS | Licensed Windows 10/11 Pro or Enterprise, x64; a retail or volume licence, **not** an evaluation build. |
 | Session | An interactive desktop session. Server Core, Session 0 or a locked/disconnected session is not enough for a GUI simulator. |
 | CPU/RAM/disk | 4 vCPU, 8 GB RAM, 60 GB free. The SDK copy and the simulator need room. |
-| SDK | The pinned Connect IQ SDK (`tests/config/sdk.version`, currently 9.3.0), simulator version recorded and pinned; goldens are only comparable within a simulator version. |
+| SDK | The pinned Connect IQ SDK (`tests/config/sdk.version`, currently 9.3.1), simulator version recorded and pinned; goldens are only comparable within a simulator version. |
 | Network | Outbound only for model review, if enabled; inbound only for an agent or SSH, preferably neither. |
 | Component | `windows-sim`: start simulator, receive press/tap/screenshot, return PNG plus console. It is an appliance, never the environment host. Appendix A has the contract sketch. |
 
@@ -693,6 +693,13 @@ capture set, the policy is deliberately narrow:
   native build: the device screen is pixel-identical, but the window chrome is
   not (409×600 under Wine; **446×607 native** for fenix7 on the current build,
   which is what the committed `fenix7` goldens are).
+- **Goldens belong to the native driver; there is no Wine golden set.** A Wine
+  run is a **behavioural** cross-check on the independent Windows simulator
+  build, not a pixel verdict. When the driver is not `native`, a golden step
+  records `golden <name>: skipped (goldens are captured on the native driver;
+  wine has different window chrome)` and the step is **skipped**, never passed.
+  A green Wine run must not be read as visual verification, and the waiver is
+  never a tolerance change.
 - The first capture is taken with `--update-goldens`, reviewed by a human, and
   committed. The review record names the reviewer, the simulator version and
   the string bundle version.

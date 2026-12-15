@@ -42,7 +42,7 @@ Connect IQ SDK is not available in the runner container.
 The SDK is not redistributable, so it is never part of this repository or of
 this image. Mount it on the host and point CIQ_SDK_HOST_PATH at it:
 
-    export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.0
+    export CIQ_SDK_HOST_PATH=/opt/garmin/connectiq-sdk-9.3.1
     docker compose up -d
 
 Inside the container the mount is CIQ_SDK_MOUNT (/opt/ciq-sdk). It is mounted

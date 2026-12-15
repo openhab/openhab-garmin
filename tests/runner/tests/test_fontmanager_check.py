@@ -171,7 +171,7 @@ def test_check_awt_passes_on_a_healthy_jre(tmp_path: Path) -> None:
 
 
 def test_check_awt_names_a_headless_jre(tmp_path: Path) -> None:
-    """The 22.04 default-jre-headless failure, named at build time."""
+    """The 24.04 default-jre-headless failure, named at build time."""
     java_home = _jre(tmp_path)
     (java_home / "lib" / "libawt_xawt.so").unlink()
     recorder = _Recorder(_Completed())

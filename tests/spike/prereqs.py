@@ -90,15 +90,17 @@ def _first_existing(root: Path, candidates: Iterable[str]) -> Optional[Path]:
 
 
 def read_pinned_version(repo_root: Path) -> str:
-    """Read ``tests/config/sdk.version`` from the checkout."""
+    """Read the ``version`` pin from ``tests/config/sdk.version``."""
     path = Path(repo_root) / "tests" / "config" / "sdk.version"
     try:
-        version = path.read_text(encoding="utf-8").strip()
+        text = path.read_text(encoding="utf-8")
     except OSError as error:
         raise PrereqError(f"cannot read the SDK version pin {path}: {error}") from None
-    if not version:
-        raise PrereqError(f"{path} is empty")
-    return version
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "version" and value.strip():
+            return value.strip()
+    raise PrereqError(f"{path} has no 'version = ...' line")
 
 
 def resolve_sdk_root(environ: Optional[Mapping[str, str]] = None) -> Path:

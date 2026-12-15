@@ -2889,6 +2889,42 @@ def test_the_pointer_guard_accepts_a_window_inside_the_simulator(
     assert "lies inside the simulator window" in _driver_log(driver)
 
 
+def test_the_pointer_guard_accepts_the_window_manager_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """openbox reparents the simulator, so XQueryPointer reports the frame.
+
+    The frame is larger than the client, so the "pointer window inside the
+    simulator" test cannot pass; the click point decides instead.
+    """
+    driver = _driver(tmp_path)
+    driver._window = "42"
+    monkeypatch.setattr(driver, "_root_window_id", lambda: "543")
+    monkeypatch.setattr(
+        driver,
+        "_geometry",
+        lambda window: {
+            "42": {"x": 5, "y": 31, "width": 409, "height": 600},
+            "77": {"x": 4, "y": 24, "width": 411, "height": 611},
+        }[window],
+    )
+
+    class FrameRun(FakeRun):
+        def __call__(self, command, **kwargs):  # noqa: ANN001, ANN003
+            if command[:2] == ["xdotool", "getwindowpid"]:
+                pid = "111\n" if command[-1] == "42" else ""
+                return subprocess.CompletedProcess(list(command), 0, pid, "")
+            return super().__call__(command, **kwargs)
+
+    driver._run = FrameRun()  # type: ignore[method-assign]
+
+    driver._verify_pointer_window("42", 77, 48, 401)  # the point is in the client
+    assert "window-manager frame" in _driver_log(driver)
+
+    with pytest.raises(DriverError):
+        driver._verify_pointer_window("42", 77, 2, 2)  # outside the client
+
+
 def test_launch_waits_for_a_dwell_and_a_stable_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

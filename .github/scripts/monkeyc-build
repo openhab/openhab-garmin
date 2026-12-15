@@ -8,18 +8,121 @@ set -e
 DEVICE="${DEVICE:-fenix847mm}"
 
 # Jungle file generated from monkey.jungle for the selected device.
-# The SDK copy committed to this repository only contains the device
-# definitions used by CI, so monkeyc rejects the qualifiers of all
+# The device definitions committed to this repository are reduced to the
+# devices used by CI, so monkeyc rejects the qualifiers of all
 # other devices in monkey.jungle.
 GENERATED_JUNGLE="ci.generated.jungle"
 
 # Define colors for output
 BLUE='\033[0;34m'
+RED='\033[0;31m'
 NOCOLOR='\033[0m'
 
-# Define path constants
-MONKEYC_COMPILER="$HOME/.Garmin/ConnectIQ/Sdks/connectiq-sdk-lin-9.3.0-2026-10-20-95888f262/bin/monkeyc"
+# Paths are resolved from this script, not from the caller's directory, so the
+# pin file below is found whatever the workflow's working directory is.
+REPO_ROOT="$( cd "$( dirname "$0" )/../.." && pwd )"
+cd "$REPO_ROOT"
+
+die() {
+  echo -e "${RED}ERROR: $*${NOCOLOR}" >&2
+  exit 1
+}
+
+# The SDK pin carries the version, the Garmin archive name and its SHA-256.
+# The archive name includes the release build stamp, so it cannot be derived
+# from the version; both the download URL and the target directory come from it
+# (tests/config/sdk.version).
+PIN_FILE="tests/config/sdk.version"
+SDK_VERSION="$( sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
+SDK_ARCHIVE="$( sed -n 's/^[[:space:]]*sdk_archive[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
+SDK_SHA256="$( sed -n 's/^[[:space:]]*sdk_sha256[[:space:]]*=[[:space:]]*//p' "$PIN_FILE" | head -n 1 )"
+SDK_ROOT="$HOME/.Garmin/ConnectIQ/Sdks/$SDK_ARCHIVE"
+SDK_URL="https://developer.garmin.com/downloads/connect-iq/sdks/$SDK_ARCHIVE.zip"
+MONKEYC_COMPILER="$SDK_ROOT/bin/monkeyc"
 PRIVATE_KEY="$RUNNER_TEMP/developer_key.der"
+
+# The compiler files taken from the archive's bin/ directory. The archive is
+# ~215 MB; the build needs these and nothing else (the simulator and device
+# fonts are not part of a compile).
+SDK_BIN_FILES=(
+  api.db
+  api.debug.xml
+  api.mir
+  compilerInfo.xml
+  monkeybrains.jar
+  monkeyc
+  projectInfo.xml
+  version.txt
+)
+
+# Downloads the SDK when it is not already present and verifies it against the
+# pinned SHA-256 before anything is extracted. There is no cache and no
+# fallback to a vendored copy: each job pays for its own download (measured
+# cost is in tests/docs/sdk.md) and a failed or altered download fails the
+# build with the URL in the message.
+ensure_sdk() {
+  [ -n "$SDK_VERSION" ] || die "$PIN_FILE has no 'version = ...' line"
+  [ -n "$SDK_ARCHIVE" ] || die "$PIN_FILE has no 'sdk_archive = ...' line"
+  [ -n "$SDK_SHA256" ] || die "$PIN_FILE has no 'sdk_sha256 = ...' line"
+
+  if [ -s "$SDK_ROOT/bin/version.txt" ] && [ -s "$MONKEYC_COMPILER" ]; then
+    echo -e "${BLUE}Connect IQ SDK ${SDK_VERSION} is already at ${SDK_ROOT}${NOCOLOR}"
+    return 0
+  fi
+
+  local work actual installed
+  work="$( mktemp -d )"
+  echo -e "${BLUE}Downloading Connect IQ SDK ${SDK_VERSION} ...${NOCOLOR}"
+  echo "  $SDK_URL"
+  if ! curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+      --output "$work/sdk.zip" "$SDK_URL"; then
+    rm -rf "$work"
+    die "could not download the Connect IQ SDK from:
+  $SDK_URL
+The compiler archive is fetched from Garmin at build time and is never part of
+this repository. Check that the runner can reach developer.garmin.com, and that
+'sdk_archive' in $PIN_FILE names a published archive."
+  fi
+
+  if ! printf '%s  %s\n' "$SDK_SHA256" "$work/sdk.zip" | sha256sum -c - > /dev/null; then
+    actual="$( sha256sum "$work/sdk.zip" | cut -d ' ' -f 1 )"
+    rm -rf "$work"
+    die "the Connect IQ SDK archive from
+  $SDK_URL
+has SHA-256 $actual, but $PIN_FILE pins $SDK_SHA256.
+Refusing to compile with an archive that is not the pinned one."
+  fi
+
+  mkdir -p "$SDK_ROOT/bin"
+  if ! python3 - "$work/sdk.zip" "$SDK_ROOT" "${SDK_BIN_FILES[@]}" <<'PY'
+import os
+import shutil
+import sys
+import zipfile
+
+archive, target, *members = sys.argv[1:]
+with zipfile.ZipFile(archive) as bundle:
+    for member in members:
+        name = f"bin/{member}"
+        if name not in bundle.namelist():
+            sys.exit(f"{archive}: missing {name}")
+        with bundle.open(name) as source, open(
+            os.path.join(target, "bin", member), "wb"
+        ) as destination:
+            shutil.copyfileobj(source, destination)
+PY
+  then
+    rm -rf "$work"
+    die "could not extract the compiler from $SDK_URL into $SDK_ROOT"
+  fi
+  rm -rf "$work"
+  chmod +x "$MONKEYC_COMPILER"
+
+  installed="$( tr -d '[:space:]' < "$SDK_ROOT/bin/version.txt" )"
+  [ "$installed" = "$SDK_VERSION" ] || die "the archive at
+  $SDK_URL
+installed SDK $installed, but $PIN_FILE pins $SDK_VERSION"
+}
 
 # Writes a jungle file that only contains the configuration of the selected
 # device. Device sections referenced by the selected device (for example
@@ -64,7 +167,15 @@ with open(output, 'w', encoding='utf-8', newline='\n') as generated:
 PY
 }
 
+case "${1:-}" in
+  --fetch-only) die "the --fetch-only mode was removed with the CI cache; every job downloads and verifies the archive itself" ;;
+  "") ;;
+  *) die "unknown argument '$1'" ;;
+esac
+
 echo -e "${BLUE}Current working directory: $(pwd)${NOCOLOR}"
+
+ensure_sdk
 
 # Create a temporary developer key required by the MonkeyC compiler
 echo -en "${BLUE}Creating developer key ...${NOCOLOR}"
@@ -72,8 +183,10 @@ openssl genrsa -out "$RUNNER_TEMP/developer_key.pem" 4096
 openssl pkcs8 -topk8 -inform PEM -outform DER -in "$RUNNER_TEMP/developer_key.pem" -out "$PRIVATE_KEY" -nocrypt
 echo -e "${BLUE} DONE${NOCOLOR}"
 
-# Copy the Sdk into the user home
-echo -en "${BLUE}Copying ConnectIQ to user home ...${NOCOLOR}"
+# Copy the reduced device definitions CI vendors into the user home. The
+# compiler resolves -d <device> from there, not from the SDK; the compiler
+# itself is downloaded by ensure_sdk above and is never committed.
+echo -en "${BLUE}Copying ConnectIQ device definitions to user home ...${NOCOLOR}"
 mkdir -p "$HOME/.Garmin"
 cp -r .github/ConnectIQ "$HOME/.Garmin/"
 echo -e "${BLUE} DONE${NOCOLOR}"

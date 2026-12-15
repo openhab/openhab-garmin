@@ -22,4 +22,4 @@ of the app's source path so that every device build typechecks them. This folder
 holds only the runner and its result parser.
 
 No Docker, no openHAB and no shim. The SDK is never committed; point
-`CIQ_SDK_ROOT` at the pinned 9.3.0 SDK (see [`../docs/sdk.md`](../docs/sdk.md)).
+`CIQ_SDK_ROOT` at the pinned 9.3.1 SDK (see [`../docs/sdk.md`](../docs/sdk.md)).

@@ -465,6 +465,19 @@ notes. On native the capture is the root window cropped to the simulator window
 (the window id captures black), and the device canvas inside it is measured at
 start; a single-colour capture is refused rather than compared.
 
+**Goldens are owned by the native driver, and a Wine run waives them visibly.**
+There is no Wine golden set: a Wine run is a **behavioural** cross-check against
+the independent Windows simulator build, not a pixel verdict. When the driver is
+not `native`, a golden step records
+
+```text
+golden <name>: skipped (goldens are captured on the native driver; wine has different window chrome)
+```
+
+and the step is **skipped**, not passed. A green Wine run must not be read as
+visual verification: it proves the app launched, pushed, polled and accepted
+input on the other simulator build, and nothing about how it looks.
+
 **The golden is the whole simulator window, and the app's screen is never
 assumed to be centred, square or even inside a known rectangle.** Devices differ
 in all three ways, and the window capture handles each without a rectangle:
