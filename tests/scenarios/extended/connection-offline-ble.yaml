@@ -1,0 +1,100 @@
+# Extended: offline -> BLE while the app runs.
+#
+# The reverse of `connection-ble-offline`: the app starts offline (`simulator.ini`
+# with `BleState=1`, `WifiState=0`, the same keys as `extended/offline-mode`), the
+# simulator's own `Settings -> Connection Type` menu restores the phone, and the
+# app must print a NEW `E2E:CONNECTION;mode=BLE` after the menu action.
+#
+# A driver clears the app's storage before every launch, so an offline start has
+# no cached sitemap and the app begins on the `S:OFFLINE` error view (#430). That
+# is the expected start state, not a failure: the scenario asserts it (the
+# `OFFLINE` line and the request count) before the switch, and only then requires
+# polling and a `HomepageMenu` to appear. `no_error_view` is therefore asserted
+# after the transition, never as `never_error_view`.
+#
+# The switch is proven the same way as the forward legs: the step passes only on
+# a **new** `E2E:CONNECTION;mode=BLE` after the menu action, and the driver must
+# log `menu opened by <variant> on attempt <n>` for the selections it drives.
+#
+# It also covers `communication.transition-data`: the trace is cleared after the
+# switch, a sitemap request must arrive again, and the request must build the
+# homepage.
+#
+# Needs `--driver native`; under `wine` the menu popups are in-window, so the
+# scenario is reported **skipped** with that reason, never passed.
+#
+# No Wi-Fi is involved after start-up, so any sitemap below the BLE budget is
+# safe; `garmin_offline` is used for a single top-level control and a small page.
+
+name: connection-offline-ble
+description: Offline to BLE while the app runs, recovering polling and the page.
+tier: protocol
+suite: extended
+device: fenix7
+mode: offline
+fixture: fast-polling
+openhab:
+  profile: stable
+  sitemap: garmin_offline
+  items:
+    E2E_Toggle: "OFF"
+    E2E_Temperature: "18.5"
+language: eng
+timeout_s: 600
+
+covers:
+  - communication.transitions.to-ble
+  - communication.transition-data
+manual_checks:
+  - >-
+    The connection-mode indicator and the settings-menu "Connection mode" value
+    after the switch are review-only: no trace field carries the rendered
+    indicator, so compare `offline-start` and `ble-homepage` by eye.
+  - >-
+    The offline start renders the cached-sitemap error view because the harness
+    clears app storage before every launch, so the screenshot is of `S:OFFLINE`;
+    the cached-sitemap rendering itself is not exercised here (#430).
+
+settings:
+  sitemap_0: garmin_offline
+
+steps:
+  - action: launch
+
+  - action: wait_for_event
+    description: The app starts offline; Wi-Fi is not initialized and there is no phone.
+    event: CONNECTION
+    fields:
+      mode: OFFLINE
+    timeout_ms: 90000
+
+  - action: screenshot
+    name: offline-start
+
+  # Offline -> BLE. Polling and the page must come back without a restart.
+  - action: connection
+    mode: ble
+    timeout_ms: 120000
+    description: The simulator's menu restores the phone and the app reports BLE.
+
+  - action: reset_shim
+
+  - action: wait_for_request
+    description: Polling resumes over BLE.
+    method: GET
+    path_prefix: /rest/sitemaps/garmin_offline
+    min_count: 1
+    timeout_ms: 60000
+
+  - action: wait_for_view
+    description: The poll builds the sitemap homepage from an offline start.
+    category: sitemap
+    view: HomepageMenu
+    timeout_ms: 60000
+
+  - action: screenshot
+    name: ble-homepage
+
+  - action: assert
+    description: The offline error view is replaced by the sitemap.
+    no_error_view: true

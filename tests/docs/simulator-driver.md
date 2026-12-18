@@ -295,7 +295,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `restart_in_mode` | implemented (wine and native), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
 | `clear_app_data` / `relaunch_app` | implemented | Deletes the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. The persisted property store is deleted separately by `clear_persisted_store()`, before the simulator process starts and never on a relaunch (see "The store is deleted before the simulator starts"). |
 | `probe_menus` | implemented (wine and native), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. On native the popups are X windows, so a hit is conclusive rather than an in-window guess. |
-| `set_connection_mode` | implemented (native), **green but not reliable** | Sends the measured menu key plan (mnemonic, arrows, `Return`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it, and `wine` raises because it cannot script the in-window menu. `connection-ble-wifi` passed twice at earlier heads and the transition is proven by trace, but the accelerator fails for a whole run at random (1 run in 4, identical activation signals), so the step is documented as a known flake with a re-run-once policy rather than called stable. |
+| `set_connection_mode` | implemented (native) | Sends the measured menu key plan (mnemonic, arrows, `KP_Enter`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it (or, for the `wifi-unavailable` preparation state, that no new `CONNECTION` line appears), and `wine` raises because it cannot script the in-window menu. The plan ends in `KP_Enter`, not `Return`: at `2ad8b9b` the menu's `Return` also reached the app as a device SELECT and fired the focused control while the menu item was chosen, while `KP_Enter` activates the GTK item and the measured input table records no device action for it. See "A menu action is only sent into a menu that is open". |
 | mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
 | night mode | partial, start-up only | `nightMode` is an ini key: `E2E_WINE_NIGHT_MODE=1` (or a restart with `--night`) starts in night mode. The night theme changing mid-run is a menu action and stays waived. |
 | language (`eng`/`deu`/...) | implemented, per code | Every code, **including `eng`**, writes the **numeric** index from `tests/config/simulator-languages.json`; `eng` is not special-cased to "remove the key" because the simulator's own default is not English on every device (edge540 starts in French, measured at #446). The reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
@@ -858,7 +858,7 @@ but:
   click that opens the right pixel region proves nothing about which item was
   selected.
 - **Native GTK** menus are ordinary X windows, and the keyboard path (mnemonic,
-  arrows, `Return`) is the ordinary GTK menu interface. No coordinates are
+  arrows, `KP_Enter`) is the ordinary GTK menu interface. No coordinates are
   involved, and the popup's appearance is observable with `xwininfo`.
 
 So the connection-mode capability belongs to the `native` driver. It is
@@ -966,18 +966,22 @@ pass to `--prg` is in the log rather than assumed.
 | # | Experiment | Outcome |
 | --- | --- | --- |
 | 1 | click the menu bar | menus open: a click on `Settings` opens it, hovering `Connection Type` opens its submenu. Under Wine the popup is in-window and invisible to X; on Windows it is a separate `#32768` window |
-| 2 | drive a transition | implemented for the `native` driver from the measured menu model: mnemonic + arrows + `Return`, proven by a new `E2E:CONNECTION`. Under Wine the item cannot be selected deterministically, so the capability is not claimed there |
+| 2 | drive a transition | implemented for the `native` driver from the measured menu model: mnemonic + arrows + `KP_Enter`, proven by a new `E2E:CONNECTION`. Under Wine the item cannot be selected deterministically, so the capability is not claimed there |
 | 3 | native Linux simulator | GTK menus are X windows, which is why the capability is native-only. Run `python -m e2e contract-test --driver native --prg <prg>` on the VM to exercise it |
 | 4 | restart fallback | start-up mode and night mode stay available through `restart_in_mode`, documented as **start-up** coverage |
 
 The coverage consequence is recorded in `tests/config/scope.yaml`:
-`communication.transitions` and `communication.transition-data` are now covered
-by the three `connection-*` scenarios, and those scenarios are the only claim.
-`communication.transition-indicators` stays waived: the rendered indicator and
-the settings-menu value have no trace field, so the scenarios capture them and
-list the review in `manual_checks`. `sitemap.theme` stays waived (night mode is
-still start-up only), and `lifecycle.connection-return` stays waived for the
-error-view/latency part after a long outage.
+`communication.transitions.from-ble` (BLE → Wi-Fi and BLE → offline),
+`communication.transitions.to-ble` (Wi-Fi → BLE and offline → BLE) are covered
+by the four `connection-*` scenarios, and those scenarios are the only claim.
+`communication.transitions.wifi-to-offline` is waived: its scenario was removed
+after 0/5 on a fresh runner session, and the app-side finding with the removed
+YAML is in #458. `communication.transition-indicators` stays waived: the
+rendered indicator and the settings-menu value have no trace field, so the
+scenarios capture them and list the review in `manual_checks`.
+`sitemap.theme` stays waived (night mode is still start-up only), and
+`lifecycle.connection-return` stays waived only for the error-view/latency part
+after a long outage.
 
 ### Start-up mode is not a transition
 
@@ -2313,10 +2317,20 @@ So each selection is now evidence-gated:
 
 Each selection is logged as `menu opened by <variant> on attempt <n>: viewable
 window(s) [...]`, so a run states for every leg whether the menu was actually
-driven. That distinction is what makes the coverage claim honest: at `bd3af54`
-only BLE → Wi-Fi is **proven** by a menu popup. Wi-Fi → BLE and offline → BLE
-are inferred from the app's mode report until a run logs an open for those
-selections.
+driven. That distinction is what makes the coverage claim honest: a green run
+counts for a direction only when the log shows its selection opening, which the
+`communication.transitions.*` entries record per direction.
+
+**The activation key is `KP_Enter`, not `Return`.** At `2ad8b9b` the menu's
+`Return` activated the GTK item _and_ reached the app as a device SELECT: a
+command scenario that had only driven the menu printed
+`E2E:INPUT;button=select`, `SELECT;kind=Switch;result=command` and
+`COMMAND;result=success;code=200` while the connection switch was still being
+driven, so the focused control fired before the scenario pressed anything.
+`KP_Enter` activates the same GTK menu item and the measured input table records
+no device action for it ("Input: the sequence that was missing" below). After the
+change, `connection-ble-wifi` produced both transitions with **0** `INPUT` and 0
+`SELECT` lines; the command scenario fires only on its own press.
 
 Without a window manager, GTK reaches the menu bar only when the simulator holds
 the X input focus, which is the likely cause of the intermittent accelerator. Two
@@ -2357,6 +2371,27 @@ menu. That symptom has two causes, and the driver must not guess between them:
 Focus is re-established after the menu, and a mismatch is recorded rather than
 failed, because `press()` re-focuses the window immediately before every key or
 click; failing on a transient mismatch would only add false negatives.
+
+**The X session's input state degrades with cumulative menu actions.** On
+2026-12-18 at `0f84a51` a freshly restarted container ran the three transition
+scenarios five times each: `connection-wifi-ble` 5/5,
+`connection-offline-ble` 4/5 and `connection-wifi-offline-command` 0/5. Every
+command failure was its first press after a connection menu:
+`no input from 2 presses`, `mechanism=keyboard`, `screen=0px`, no app event,
+with the app painted and focused (the failure capture was pixel-identical to the
+Wi-Fi homepage, `compare -metric AE` = 0). The command scenario passed only as
+the first menu-heavy run after a restart; after two other menu-heavy scenarios
+in the same session it failed, and `docker restart
+openhab-garmin-e2e-runner-1` restored the next first run. The trigger is
+cumulative menu actions in one Xvfb/GTK session, not container uptime. The press
+step fails rather than passing falsely, and a menu-heavy campaign needs a runner
+restart between sessions or a fix to the simulator's post-menu input state.
+
+**Operational rule.** Until #458 is fixed, restart
+`openhab-garmin-e2e-runner-1` between menu-heavy scenarios or campaigns, and
+never read a post-menu press failure as an app defect: the app is painted and
+focused, the key does not reach it, and the same scenario passes as the first
+menu-heavy run after a restart.
 
 On this build a plain XTEST **key tap** is not delivered to the window at all —
 only a held `keydown`/`keyup` reaches the app — so `native` sets
@@ -2594,8 +2629,9 @@ popups between scenarios, a mixed coordinate frame, and permanent windows mistak
 for menus at both ends of an action - all fixed since, and the exit predicate is the
 last of them.
 
-These were written and unit-tested without a Linux host, so none of them has
-executed yet. They are the gate before `native` replaces `wine`, in this order:
+These were written and unit-tested without a Linux host; the gate below was
+executed on the VM and the five transition scenarios are its record. They are the
+gate before `native` replaces `wine`, in this order:
 
 1. `python -m e2e contract-test --driver native --prg <prg>` — every case must
    pass. `prepare` prints the executable it chose (a copy when the SDK mount is
@@ -2614,61 +2650,100 @@ executed yet. They are the gate before `native` replaces `wine`, in this order:
 1. `extended/connection-ble-offline`: watch for the offline
    `SELECT;result=offline`, `ERROR;id=offline-command` and `TOAST;id=UI:03`
    triple and for polling that resumes after the switch.
-1. `extended/connection-ble-offline`: the offline `SELECT;result=offline`,
-   `ERROR;id=offline-command` and `TOAST;id=UI:03` triple and the resumed
-   polling.
+1. `extended/connection-wifi-ble` and `extended/connection-offline-ble`: each
+   must print a new `mode=BLE`, then receive a sitemap request and build
+   `HomepageMenu`; the offline start must replace its `S:OFFLINE` view.
+1. `extended/connection-wifi-offline-command`: the command must fail with
+   `COMMAND;result=error;code=-104`, and the app must print `mode=OFFLINE` only
+   after the system sync screen is dismissed (see "Wi-Fi to offline: the failed
+   command path and its pre-transition blocker"). **Removed:** the scenario was
+   deleted after 0/5 on a fresh runner session because its first press after the
+   menu is lost once two other menu-heavy scenarios have run; the app-side path
+   and the removed YAML are recorded in #458.
 
-`python -m e2e run --all --dry-run` covers the wiring of both without a
+`python -m e2e run --all --dry-run` covers the wiring of all five without a
 simulator; it reports the switch as skipped, never passed.
 
-### Wi-Fi to offline is reachable but not deterministic
+### Wi-Fi to offline: the failed command path and its pre-transition blocker
 
-An earlier revision of this file claimed the app could not leave
-`WIFI_CONNECTED`, and `connection-wifi-offline` was left unverified on that
-basis. That was wrong, and the correction overshot: one passing run was treated
-as proof, and the scenario was reinstated. Two runs on identical connection code
-settle it:
+An earlier revision of this file treated Wi-Fi → offline as non-deterministic: a
+bare menu switch from `WIFI_CONNECTED` passed at `d8b9490` and failed at
+`f7217d2` on unchanged code, because `tryWifiConnectionAndTriggerNextRequest()`
+tests `hasWifiCapability()` before its state check and whether a tick arrives was
+not under the harness's control. Two measurements at `2ad8b9b` (2026-12-18)
+refine that:
 
-| Head | Result |
-| --- | --- |
-| `d8b9490` | **pass**: `BLE → WIFI_CHECK_PENDING → WIFI → OFFLINE`, 34 requests |
-| `f7217d2` | **fail**: no new `E2E:CONNECTION;mode=OFFLINE` within 120 s |
+- A **bare** switch to `offline` (Wi-Fi _Not Initialized_) did transition on a
+  tick — the connection step took 14.3 s including the menu action, and the
+  scenario before it had left a live poll timer. That is reachable, not
+  guaranteed, and it is not the claim any scenario makes.
+- The app's documented path is the interesting one: a command sent from
+  `WIFI_CONNECTED` is deferred to a Wi-Fi sync; the sync fails, and its stop asks
+  for a Wi-Fi check. To make the command the _cause_, the removed scenario put
+  the simulator into `wifi-unavailable` (Wi-Fi **Not Connected**, BLE Not
+  Connected): the capability stayed true, so the app stayed in
+  `WIFI_CONNECTED` and the quiet window proved it, and only the failed sync
+  could request the check.
 
-The cause is the ordering inside `tryWifiConnectionAndTriggerNextRequest()`:
-`hasWifiCapability()` is tested **before** the state check, so `WiFi: Not
-Initialized` yields `OFFLINE` on the next tick that takes that branch. In
-`WIFI_CONNECTED` the app does not poll, so whether such a tick ever arrives
-depends on a pending request, and a 120 s wait can pass or fail on unchanged
-code. `consumeWifiCheckRequest()` only governs the check branch below it.
+Measured: after the action-menu selection the app printed
+`E2E:COMMAND;result=error;code=-104` and
+`E2E:VIEW;category=sync;view=SystemSyncView`. It did **not** print `OFFLINE`
+while that screen was up: on the simulator `onStopSync` is the API's "user
+cancels the sync" callback, not something `notifySyncComplete(error)` triggers by
+itself. Dismissing the sync screen with `BACK` — the user's action — fired
+`onStopSync`, set `_wifiCheckRequest`, and the post-sync request took the check
+branch: `E2E:CONNECTION;mode=OFFLINE` followed, with zero requests reaching the
+shim.
 
-The scenario is therefore **removed** rather than left as a step that passes half
-the time: a coin flip teaches people to re-run until green, which is worse than a
-red step. What the two scenarios prove is narrower than "both directions around
-BLE", and the coverage entries say so:
+So the app's contract ("a manually triggered command sent via Wi-Fi fails =>
+state transitions to OFFLINE") holds on this simulator build only after the user
+dismisses the failed-sync screen. That is the API's per-device `onStopSync`
+behaviour that `BaseSyncDelegate` itself documents, not an app defect, and the
+removed scenario drove the dismissal rather than hiding the dependency.
+
+**It is not automatic:** the failed command leaves the system sync screen up and
+no `onStopSync` fires; the user's `BACK` is the measured trigger. The coverage
+note for `communication.transitions.wifi-to-offline` records the same
+dependency.
 
 | Transition | Status | Evidence |
 | --- | --- | --- |
-| BLE → Wi-Fi | **proven** | `connection-ble-wifi`, three runs, each with a new `E2E:CONNECTION;mode=WIFI` and seven viewable menu popups |
-| BLE → offline | **proven** | `connection-ble-offline`, new `E2E:CONNECTION;mode=OFFLINE` |
-| Wi-Fi → BLE | **driven at `a2d0523`, not yet green** | the same fix applies: the leg's own popup must be observed, and the run that drove one leg was `connection-ble-offline` |
-| offline → BLE | **driven, not yet green** | at `a2d0523` with openbox active the leg logged `menu opened by tap on attempt 1`, so the guard can now prove it; the run then failed on the canvas instead (see "The canvas rectangle is derived") and has to be repeated |
-| Wi-Fi → offline | **not proven** | non-deterministic, see the table above |
+| BLE → Wi-Fi | **proven** | `connection-ble-wifi`: new `E2E:CONNECTION;mode=WIFI`, menu popups observed |
+| BLE → offline | **proven** | `connection-ble-offline`: new `E2E:CONNECTION;mode=OFFLINE`, menu popups observed |
+| Wi-Fi → BLE | **proven** | `connection-wifi-ble`: new `mode=BLE`, resumed request and `HomepageMenu` |
+| offline → BLE | **proven** | `connection-offline-ble`: new `mode=BLE`, resumed request and `HomepageMenu` replacing `S:OFFLINE` |
+| Wi-Fi → offline | **observed; scenario removed after 0/5; waived** | `COMMAND;result=error;code=-104`, sync screen still up, `BACK` dismisses it, then `mode=OFFLINE`; the post-menu press is lost after two other menu-heavy runs (see below and #458) |
 
-`communication.transitions` is therefore marked covered for the BLE → Wi-Fi and
-BLE → offline directions only; the return legs and Wi-Fi → offline stay
-unverified with those reasons, and the waiver for
-`communication.transition-indicators` says so. The open guard makes a run state
-which legs it actually drove, so the next VM run can settle them instead of
-inferring them from the app's mode report.
+The non-determinism above is still true of a **bare** switch, which is why no
+scenario asserts one; `communication.transitions.wifi-to-offline` is the command
+path only.
 
-Making it deterministic needs a way to force a poll tick. Two candidates, both
-untested here: drive the settings menu's "update sitemap over Wi-Fi" action,
-whose sync stop sets `BaseSyncDelegate.consumeWifiCheckRequest()` and so
-guarantees the check branch on the next tick; or an app-side liveness check on
-the poll cycle, which `hadSuccessfulConnectionWithinLimit()` was evidently meant
-to be but is never called. Either needs the VM, and the first also needs the
-settings-menu navigation that `localisation-settings-menu` records as
-unexercised.
+Measured on a freshly restarted runner container (2026-12-18, final code):
+`connection-wifi-ble` 5/5, `connection-offline-ble` 4/5 and
+`connection-wifi-offline-command` 0/5. The one `connection-offline-ble` failure
+was the documented menu-open flake
+(`the simulator's menu did not open after 3 attempt(s), so no arrow was sent`).
+The command scenario was **removed** after the 0/5 run; the app-side path and the
+removed YAML are in #458.
+
+The command failures are all the same pre-transition condition: the first press
+after the simulator's connection menu produced `no input from 2 presses`,
+`mechanism=keyboard`, `screen=0px` and no app event, while the app was painted
+and focused (the failure capture was pixel-identical to the Wi-Fi homepage,
+`compare -metric AE` = 0). Over the earlier repeated runs it passed 4/7, and
+every pass was the **first menu-heavy run after a container restart**. Once two
+other menu-heavy scenarios had run in the same X session, every command run lost
+that press. `docker restart openhab-garmin-e2e-runner-1` restored delivery for
+the next first run. The condition is therefore cumulative menu actions in one
+Xvfb/GTK session, not wall-clock container uptime, and it is a harness/simulator
+input-state blocker, not an app failure. A reordered variant that sent the
+command before the Wi-Fi removal failed at the same post-menu press, so the
+command's position in the sequence does not avoid it.
+
+`communication.transitions.wifi-to-offline` is **waived with these numbers**
+rather than claimed green. The scenario was removed following the repository's
+precedent for the bare Wi-Fi -> offline case; the app-side finding and the YAML
+are preserved in #458.
 
 Two related facts, so they are not re-derived:
 

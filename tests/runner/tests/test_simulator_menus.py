@@ -131,6 +131,15 @@ def test_an_unknown_connection_mode_is_refused() -> None:
         connection_menu_selections("lte")
 
 
+def test_the_preparation_state_removes_only_the_wifi_connection() -> None:
+    """The command path needs the capability to stay: Not Connected, not Not Initialized."""
+    unavailable = connection_menu_selections("wifi-unavailable")
+    assert [selection.path for selection in unavailable] == [
+        ("Settings", "Connection Type", "WiFi", "Not Connected"),
+        ("Settings", "Connection Type", "BLE", "Not Connected"),
+    ]
+
+
 def test_the_key_plan_is_a_mnemonic_then_arrows_with_no_coordinates() -> None:
     connected = MenuSelection(("Settings", "Connection Type", "BLE", "Connected"))
     assert menu_key_plan(connected) == (
@@ -142,7 +151,7 @@ def test_the_key_plan_is_a_mnemonic_then_arrows_with_no_coordinates() -> None:
         "Right",
         "Down",
         "Down",
-        "Return",
+        "KP_Enter",
     )
 
     not_connected = MenuSelection(("Settings", "Connection Type", "WiFi", "Not Connected"))
@@ -155,9 +164,9 @@ def test_the_key_plan_is_a_mnemonic_then_arrows_with_no_coordinates() -> None:
         "Down",
         "Right",
         "Down",
-        "Return",
+        "KP_Enter",
     )
-    allowed = {"Down", "Right", "Return"}
+    allowed = {"Down", "Right", "KP_Enter"}
     assert {key for key in menu_key_plan(not_connected) if not key.startswith("alt+")} <= allowed
 
 

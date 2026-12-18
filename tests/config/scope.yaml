@@ -94,9 +94,15 @@ entries:
   - id: communication.modes-start
     section: communication
     title: Starting the app in BLE, Wi-Fi and Offline
-  - id: communication.transitions
+  - id: communication.transitions.from-ble
     section: communication
-    title: Transitions while the app is running, in both directions and every combination
+    title: Transitions away from BLE while the app runs (BLE -> Wi-Fi and BLE -> offline)
+  - id: communication.transitions.to-ble
+    section: communication
+    title: Transitions back to BLE while the app runs (Wi-Fi -> BLE and offline -> BLE)
+  - id: communication.transitions.wifi-to-offline
+    section: communication
+    title: Wi-Fi -> offline while the app runs, including the command-triggered path
   - id: communication.transition-indicators
     section: communication
     title: Correct status indicators and settings connectivity mode after every transition
@@ -329,36 +335,42 @@ waivers:
   # The mode keys are read by simulator.ini at start, so `wine` can prove
   # "starts in X" (`restart_in_mode`) but not "transitions to X while running".
   # The native driver scripts the simulator's menu for that (`sim/menus.py`).
-  # `communication.transitions` is covered by connection-ble-wifi and
-  # connection-ble-offline, and each asserts a NEW E2E:CONNECTION line after the
-  # menu action. What that proves per direction is recorded below and in
-  # tests/docs/simulator-driver.md: a menu leg the driver never opened used to
-  # reach the expected mode anyway, so a green run is only proof from a run whose
-  # driver log shows the menu opening for that selection. The indicator rendering
-  # itself is still unattested.
+  # Direction coverage is split across three ids rather than one, so a blocked
+  # direction cannot read green because another one passes:
+  # `communication.transitions.from-ble` (connection-ble-wifi and
+  # connection-ble-offline), `communication.transitions.to-ble`
+  # (connection-wifi-ble and connection-offline-ble) and
+  # `communication.transitions.wifi-to-offline`
+  # (connection-wifi-offline-command). Each asserts a NEW E2E:CONNECTION line
+  # after the menu action, and a green run only counts when the driver log shows
+  # the menu opening for that selection. The indicator rendering itself is still
+  # unattested.
   - id: communication.transition-indicators
     reason: >-
       The rendered indicator and the settings-menu "Connection mode" value have
       no trace field, so they are captured as screenshots and listed in the
       scenarios' manual_checks; only the E2E:CONNECTION line that drives them is
-      asserted. Which directions that line proves, from the VM runs so far:
-      BLE -> Wi-Fi is proven (three runs, each with a new
-      E2E:CONNECTION;mode=WIFI and seven viewable menu popups); BLE -> offline is
-      proven (new E2E:CONNECTION;mode=OFFLINE). Wi-Fi -> BLE and offline -> BLE
-      are **not proven**: at bd3af54 that second selection logged "popup window(s)
-      none" in every run, pass or fail, so the app reported BLE without the menu
-      having been driven. The driver now refuses to send an arrow into a menu it
-      has not observed to open, so a green run at that head proves the leg or
-      fails; a run before it does not. With openbox active at a2d0523 the leg did
-      log "menu opened by tap on attempt 1", so the mechanism works and only a
-      complete green run is outstanding. Wi-Fi -> offline is **not proven** either:
-      the app changes state on a poll tick that reads the Wi-Fi capability first,
-      and in WIFI_CONNECTED it does not poll, so whether a tick arrives is not
-      under the harness's control (measured: one pass at d8b9490, one failure at
-      f7217d2 on identical connection code). That scenario was removed rather
-      than left to pass half the time; see tests/docs/simulator-driver.md,
-      "Wi-Fi to offline is reachable but not deterministic" and "A menu action is
-      only sent into a menu that is open".
+      asserted. Which directions that line proves is recorded on the split
+      transition entries, not here.
+  - id: communication.transitions.wifi-to-offline
+    reason: >-
+      The app-side path was observed (COMMAND;result=error;code=-104, the system
+      sync screen, BACK, then E2E:CONNECTION;mode=OFFLINE), and the transition
+      needs that user dismissal because onStopSync does not fire on
+      notifySyncComplete(error) alone. The scenario was **removed** because it
+      cannot reach the command reliably: 0/5 on a freshly restarted runner
+      container, and 4/7 over the earlier repeated runs where every pass was the
+      first menu-heavy run after a restart. Every failure was the first press
+      after the simulator's connection menu producing "no input from 2 presses",
+      mechanism=keyboard, screen=0px and no app event while the app was painted
+      and focused (the failure capture was pixel-identical to the Wi-Fi
+      homepage; compare -metric AE = 0). The condition is cumulative menu
+      actions in one Xvfb/GTK session, not container uptime; docker restart
+      restores the next first run, and reordering the command before the removal
+      does not avoid it. That is a harness/simulator input-state blocker, not an
+      app failure; the removed YAML and the full measurements are in #458.
+      Measured on the fresh container: connection-wifi-ble 5/5,
+      connection-offline-ble 4/5, connection-wifi-offline-command 0/5.
 
   # ---- Settings
   - id: settings.every-setting
@@ -387,14 +399,12 @@ waivers:
       after inactivity cannot be expressed in one scenario.
   - id: lifecycle.connection-return
     reason: >-
-      Returning to the phone is exercised for the BLE path by
-      connection-ble-offline (a NEW E2E:CONNECTION line plus resumed polls), but
-      the menu leg that would prove it was never observed to open before the
-      open guard landed, so treat it as unproven until a run logs the menu
-      opening for that selection. This entry also includes the error-view and
-      latency path after a long outage first; that part still needs a scenario of
-      its own. The Wi-Fi return path is not proven for the reason recorded on
-      communication.transition-indicators.
+      Returning to the phone is now proven by connection-offline-ble and
+      connection-wifi-ble (a NEW E2E:CONNECTION;mode=BLE line, resumed polling
+      and the rebuilt homepage), and is recorded on
+      communication.transitions.to-ble. This entry also includes the error-view
+      and latency path after a long outage first; that part still needs a
+      scenario of its own.
 
   # ---- Localization
   - id: localisation.fallback

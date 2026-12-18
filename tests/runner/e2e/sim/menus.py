@@ -100,6 +100,11 @@ CONNECTION_MENU_IDS: Tuple[Tuple[str, str, int], ...] = (
 #: * ``offline``: neither is available. Wi-Fi is *not initialised* rather than
 #:   merely disconnected, because ``hasWifiCapability()`` is false then and the
 #:   app goes straight to OFFLINE instead of waiting for a check.
+#: * ``wifi-unavailable``: a **preparation state, not an app mode**. Wi-Fi is
+#:   initialized but not connected, so ``hasWifiCapability()`` is true and the
+#:   app stays in WIFI_CONNECTED on its poll tick; only a failed command sync
+#:   asks for a new Wi-Fi check and reaches OFFLINE. That is the path
+#:   ``extended/connection-wifi-offline-command`` exercises.
 #:
 #: Wi-Fi is applied before BLE: with the reverse order the app can observe the
 #: phone leaving while Wi-Fi is still in its previous state and pass through
@@ -108,6 +113,7 @@ CONNECTION_END_STATES: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
     ("ble", (("WiFi", "Not Connected"), ("BLE", "Connected"))),
     ("wifi", (("WiFi", "Connected"), ("BLE", "Not Connected"))),
     ("offline", (("WiFi", "Not Initialized"), ("BLE", "Not Connected"))),
+    ("wifi-unavailable", (("WiFi", "Not Connected"), ("BLE", "Not Connected"))),
 )
 
 
@@ -178,12 +184,15 @@ def menu_key_plan(selection: MenuSelection) -> Tuple[str, ...]:
     * the top-level mnemonic opens the menu with its first item highlighted;
     * ``Down`` × index moves to the wanted item;
     * ``Right`` opens a submenu and highlights its first item;
-    * ``Return`` activates the item in the last menu.
+    * ``KP_Enter`` activates the item in the last menu.
 
-    This is the ordinary GTK/Win32 menu idiom, so it does not depend on the
-    window size, the font metrics or the popup position. Under Wine it is only
-    a candidate (the guest recorded ``alt+f``/``alt+s`` doing nothing), which is
-    exactly why the native driver owns the capability.
+    ``KP_Enter`` is used instead of ``Return`` on purpose. The simulator maps
+    ``Return`` to the device's SELECT button as well as to GTK's "activate", and
+    a run at ``2ad8b9b`` showed the menu's ``Return`` reaching the app as a real
+    selection: the focused control was activated while the menu item was also
+    chosen. ``KP_Enter`` is GTK's keypad activation key and the measured input
+    table records no device action for it (tests/docs/simulator-driver.md,
+    "Input: the sequence that was missing").
     """
     if not selection.path or selection.path[0] != "Settings":
         raise ValueError(
@@ -194,7 +203,7 @@ def menu_key_plan(selection: MenuSelection) -> Tuple[str, ...]:
         keys.extend(["Down"] * menu_item_index(selection.path[: depth + 1]))
         if depth < len(selection.path) - 1:
             keys.append("Right")
-    keys.append("Return")
+    keys.append("KP_Enter")
     return tuple(keys)
 
 

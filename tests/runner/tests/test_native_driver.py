@@ -386,7 +386,7 @@ def test_a_menu_that_never_opens_fails_before_any_arrow(
     assert "no arrow was sent" in message
     assert "focus reports" in message
     # Every key sent was part of an open attempt: the mnemonic, Alt, Escape.
-    assert not any("Down" in command or "Right" in command or "Return" in command for command in sent)
+    assert not any("Down" in command or "Right" in command or "KP_Enter" in command for command in sent)
 
 
 def test_the_menu_is_retried_until_it_opens(tmp_path: Path, monkeypatch) -> None:
@@ -449,7 +449,7 @@ def test_two_selections_are_driven_and_closed_separately(
         elif verb == "key" and command[-1] == "Escape":
             state["open"] = False
             state["closes"] += 1
-        elif verb == "key" and command[-1] == "Return":
+        elif verb == "key" and command[-1] in ("Escape", "Return", "KP_Enter"):
             state["open"] = False
         window = int(command[2]) if command[0] == "xwininfo" else None
         text = VIEWABLE if window == 99 else ""
@@ -472,6 +472,44 @@ def test_two_selections_are_driven_and_closed_separately(
     assert "BLE -> Not Connected" in evidence
     assert evidence.count("opened by") == 2
     assert "popup window(s) [99]" in evidence
+
+
+def test_the_preparation_state_disconnects_wifi_without_uninitializing_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``wifi-unavailable`` must keep the capability, so the app stays in Wi-Fi."""
+    driver = create_driver("native", layout=_layout(tmp_path))
+    state = {"open": False}
+
+    def children():  # noqa: ANN202
+        return [1] + ([99] if state["open"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        verb = command[1]
+        if verb == "keydown" and command[-1] == "alt":
+            state["open"] = True
+        elif verb == "key" and command[-1] in ("Escape", "Return", "KP_Enter"):
+            state["open"] = False
+        window = int(command[2]) if command[0] == "xwininfo" else None
+        text = VIEWABLE if window == 99 else ""
+        return type("Completed", (), {"returncode": 0, "stdout": text, "stderr": ""})()
+
+    driver._children_ids = children
+    driver._window_name = lambda window: "CIQ Simulator"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    driver._log_path = tmp_path / "driver.log"
+
+    evidence = driver.set_connection_mode("wifi-unavailable")
+
+    assert "WiFi -> Not Connected" in evidence
+    assert "BLE -> Not Connected" in evidence
+    assert "Not Initialized" not in evidence
+    assert "must stay in its current mode" in driver._log_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the X bit is not meaningful on Windows")
@@ -510,13 +548,13 @@ def test_the_native_failure_hints_do_not_talk_about_a_wine_prefix(tmp_path: Path
 def test_the_plan_targets_the_menu_for_every_transition() -> None:
     from e2e.sim.menus import connection_menu_selections
 
-    for mode in ("ble", "wifi", "offline"):
+    for mode in ("ble", "wifi", "offline", "wifi-unavailable"):
         plans = connection_menu_selections(mode)
         assert len(plans) == 2, "Wi-Fi state first, then the BLE state"
         for selection in plans:
             keys = menu_key_plan(selection)
             assert keys[0] == "alt+s"
-            assert keys[-1] == "Return"
+            assert keys[-1] == "KP_Enter"
 
 
 def test_the_native_launch_uses_the_keyboard_only(tmp_path: Path) -> None:

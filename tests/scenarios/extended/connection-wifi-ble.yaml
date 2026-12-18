@@ -1,0 +1,116 @@
+# Extended: Wi-Fi -> BLE while the app runs.
+#
+# The reverse of `connection-ble-wifi`: the app starts in Wi-Fi (the same
+# `simulator.ini` keys as `extended/wifi-mode`), the simulator's own
+# `Settings -> Connection Type` menu restores the phone, and the app must print a
+# NEW `E2E:CONNECTION;mode=BLE` after the menu action. A menu click that returns
+# success is not evidence (#421), and the start-up `CONNECTION` line is excluded:
+# the step only looks at events after the action.
+#
+# It also covers the data half of the transition (`communication.transition-data`):
+# the trace is cleared after the switch and a sitemap request must arrive again,
+# which a mode indicator alone would not prove. The homepage view is awaited too,
+# so the resumed poll must build a real page, not just reach the shim.
+#
+# The startup sync is what makes this start interesting: the app enters Garmin's
+# system sync view (the same state `extended/wifi-mode` records), so the first
+# screenshot is the sync screen, not the homepage. Whether the app returns to the
+# sitemap is exactly what the post-switch request and view assert.
+#
+# It needs a driver that can script the simulator menu: `--driver native`. Under
+# the `wine` fallback the menu popups are drawn inside the simulator window, so
+# there is no X-visible menu to drive; the scenario is reported **skipped** with
+# that reason, never passed.
+#
+# The driver must observe each menu popup open before it sends any arrow and
+# fails the step ("the menu did not open after N attempt(s)") otherwise. The log
+# line to read is `menu opened by <variant> on attempt <n>`: a green run is only
+# evidence when that line names the selection that was driven.
+#
+# The sitemap is `garmin_offline` because a Wi-Fi start must stay below the
+# simulator's Wi-Fi sync limit (~11 KiB). See tests/docs/fixture-limits.md
+# (#298, #450); `garmin_e2e` returns -402 here.
+
+name: connection-wifi-ble
+description: Wi-Fi to BLE while the app runs, with polling resuming over BLE.
+tier: protocol
+suite: extended
+device: fenix7
+mode: wifi
+fixture: fast-polling
+openhab:
+  profile: stable
+  sitemap: garmin_offline
+  items:
+    E2E_Toggle: "OFF"
+    E2E_Temperature: "18.5"
+language: eng
+timeout_s: 600
+
+covers:
+  - communication.transitions.to-ble
+  - communication.transition-data
+manual_checks:
+  - >-
+    The connection-mode indicator and the settings-menu "Connection mode" value
+    after the switch are review-only: no trace field carries the rendered
+    indicator, so compare `wifi-sync-view` and `ble-homepage` by eye.
+  - >-
+    The Wi-Fi start shows the system sync view, so the first screenshot is not a
+    homepage. The app's return to the sitemap is asserted by the resumed request
+    and the `HomepageMenu` view, not by the pixels of the sync screen.
+
+settings:
+  sitemap_0: garmin_offline
+
+steps:
+  - action: launch
+
+  # A Wi-Fi start reports BLE first, then WIFI_CHECK_PENDING and WIFI. Only the
+  # destination is asserted; the pending state is a waypoint, not a mode.
+  - action: wait_for_event
+    description: The app's start-up transition reaches Wi-Fi.
+    event: CONNECTION
+    fields:
+      mode: WIFI
+    timeout_ms: 90000
+
+  - action: wait_for_event
+    description: The startup sync caches the sitemap over Wi-Fi.
+    event: SITEMAP
+    fields:
+      result: success
+    timeout_ms: 90000
+
+  - action: screenshot
+    name: wifi-sync-view
+
+  # Wi-Fi -> BLE. The app must report BLE; a new WIFI line cannot satisfy this.
+  - action: connection
+    mode: ble
+    timeout_ms: 120000
+    description: The simulator's menu restores the phone and the app reports BLE.
+
+  # Count only what happens after the switch, so a request still in flight when
+  # the phone returned cannot be mistaken for resumed polling.
+  - action: reset_shim
+
+  - action: wait_for_request
+    description: Polling resumes over BLE.
+    method: GET
+    path_prefix: /rest/sitemaps/garmin_offline
+    min_count: 1
+    timeout_ms: 60000
+
+  - action: wait_for_view
+    description: The resumed poll builds the sitemap homepage.
+    category: sitemap
+    view: HomepageMenu
+    timeout_ms: 60000
+
+  - action: screenshot
+    name: ble-homepage
+
+  - action: assert
+    description: No full-screen error appeared during the transition.
+    never_error_view: true
