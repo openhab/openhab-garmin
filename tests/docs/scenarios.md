@@ -328,7 +328,7 @@ a run.
 | `install_faults` | `rules` | installs (replaces) fault rules mid-run, same grammar as the top-level `shim.rules`; see [Asserting on an injected fault](#asserting-on-an-injected-fault) |
 | `wait_for_request` | `method`, `path`/`path_prefix`, `matched_rule`, `faulted`, `min_count`, `timeout_ms` | polls the shim trace |
 | `press` | `button` (`START`/`UP`/`DOWN`/`ENTER`/`BACK`/`MENU`), `count`, `expect` (`input`/`effect`/`none`), `timeout_ms` | requires a button-capable device; `expect` measures the press, see [Measured presses](#measured-presses) |
-| `connection` | `mode` (`ble`/`wifi`/`offline`), `timeout_ms` (default 60000) | changes the mode **while the app runs**; needs `--driver native`, and passes only on a **new** `E2E:CONNECTION` line — see [Changing connection mode](#changing-connection-mode). Under `wine` the scenario is skipped with that reason, never passed |
+| `connection` | `mode` (`ble`/`wifi`/`offline`/`wifi-unavailable`), `timeout_ms` (default 60000), `quiet_ms` (preparation modes only) | changes the mode **while the app runs**; needs `--driver native`, and passes only on a **new** `E2E:CONNECTION` line — see [Changing connection mode](#changing-connection-mode). `wifi-unavailable` is a preparation state, not an app mode, and passes only when **no** new line appears within `quiet_ms`. Under `wine` the scenario is skipped with that reason, never passed |
 | `tap` | `x`, `y`, `count` | requires a touch-capable device |
 | `screenshot` | `name`, `stable`, `interval_ms`, `timeout_ms`, `stable_diff_ratio` | lower-case slug; stored as `NN-name.png`. `stable: true` recaptures until two frames agree, because a `VIEW` line is emitted before the view is painted |
 | `command` | `item`, `value`, `via` (`rest`/`shim`) | `rest` talks to openHAB directly |
@@ -367,18 +367,38 @@ is the only action with a driver requirement:
 - **The interactive state is a manual check.** The painted connection-mode
   indicator and the settings-menu "Connection mode" value have no trace field, so
   the scenarios capture them and list the review in `manual_checks`.
+- **A preparation state asserts the absence of a transition.** See
+  [Changing connection mode](#changing-connection-mode); it exists so a command's
+  effect can be attributed to the command rather than to a poll tick.
 - **A Wi-Fi step needs a Wi-Fi-safe sitemap.** Reaching Wi-Fi at all — this
   action, `mode: wifi`, a Wi-Fi sync test or a command over Wi-Fi — means the
   sitemap must stay below the simulator's lower Wi-Fi limit (~11 KiB), not just
   the 12,288-byte BLE budget. See
   [A scenario that touches Wi-Fi needs a Wi-Fi-safe sitemap](#a-scenario-that-touches-wi-fi-needs-a-wi-fi-safe-sitemap).
 
-The three scenarios are `extended/connection-ble-wifi`,
-`extended/connection-ble-offline` and `extended/connection-wifi-offline`; each
-switches away and back, asserts the new mode both ways, and checks that polling
-stops or resumes as the mode requires. They are the evidence for
-`communication.transitions` and `communication.transition-data` in
-`tests/config/scope.yaml`.
+The scenarios are `extended/connection-ble-wifi` and
+`extended/connection-ble-offline` (away from BLE), `extended/connection-wifi-ble`
+and `extended/connection-offline-ble` (back to BLE, with polling resuming and the
+homepage rebuilt), and `extended/connection-wifi-offline-command` (a command sent
+from Wi-Fi after the network is removed). Each switches state through the menu and
+asserts the new mode from the app, and each covers its direction id in
+`tests/config/scope.yaml` separately, so a blocked direction cannot read green
+because another one passes.
+
+**A preparation state is not an app mode.** `mode: wifi-unavailable` drives
+`WiFi: Not Connected` and `BLE: Not Connected`: Wi-Fi stays initialized, so the
+app keeps `hasWifiCapability()` and does not fall into OFFLINE on its poll tick.
+The step then asserts the opposite of a transition — **no** new
+`E2E:CONNECTION` line within `quiet_ms` (default 3000, range 500–60000) — so a
+transition on a tick cannot later be mistaken for the effect of the command that
+follows. It is valid only while the app is in `wifi`; the loader rejects
+`quiet_ms` on an app mode, where it would only weaken the assertion.
+
+**A system view cannot report focus.** The command action menu and the CIQ sync
+screen are drawn outside the app's `ViewStack`, so the app never emits
+`E2E:FOCUS` for them. A `press` whose current view is `ActionMenu` or
+`SystemSyncView` is therefore allowed without the focus gate (the same exemption
+an error view has), and the log says so.
 
 ### `assert`
 

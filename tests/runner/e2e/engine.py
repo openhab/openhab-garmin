@@ -36,7 +36,7 @@ from .assertions import AssertionFailure, DEFAULT_STABLE_DIFF_RATIO
 from .config import ConfigError, Device
 from .openhab import OpenHabClient, OpenHabError
 from .reporting import ERRORED, FAILED, PASSED, SKIPPED, ScenarioResult, StepResult
-from .scenarios import Scenario, Step
+from .scenarios import CONNECTION_PREPARATION_MODES, Scenario, Step
 from .settings import AppSettings, load_settings, scenario_settings
 from .shim import ShimClient, ShimError, ShimRequest
 from .sim import Button, CONNECTION_TRACE_MODES, DriverError, SimulatorDriver, create_driver
@@ -264,6 +264,20 @@ class ScenarioRunner:
                 )
             if step.action == "connection":
                 target = step.get("mode")
+                if target in CONNECTION_PREPARATION_MODES:
+                    # A preparation state is only meaningful from WIFI_CONNECTED:
+                    # that is the only state in which a command is deferred to a
+                    # Wi-Fi sync, and so the only state the command-triggered
+                    # OFFLINE path exists in.
+                    if current_mode != "wifi":
+                        raise ConfigError(
+                            f"{scenario.scenario_id}: step {step.index} prepares "
+                            f"{target!r}, which only applies while the app is in "
+                            f"'wifi' (a command is deferred to a Wi-Fi sync only "
+                            f"from WIFI_CONNECTED); the app is in {current_mode!r}. "
+                            "Switch to 'wifi' first."
+                        )
+                    continue
                 if target == current_mode:
                     raise ConfigError(
                         f"{scenario.scenario_id}: step {step.index} switches to {target!r}, "
@@ -555,8 +569,12 @@ class ScenarioRunner:
         pressing blind.
 
         An error view has no menu to focus; a press there is the scenario's own
-        probe, so it is allowed and the log says so. A driver with no console
-        event stream (or ``--skip-events``) keeps its previous path unchanged.
+        probe, so it is allowed and the log says so. The system action menu and
+        the system sync view are the same kind of exception: both are shown
+        outside the ``ViewStack`` (``WatchUi.showActionMenu`` and the CIQ sync
+        screen), so the app never reports ``E2E:FOCUS`` for them, and the
+        scenario drives the system view itself. A driver with no console event
+        stream (or ``--skip-events``) keeps its previous path unchanged.
         """
         if context.trace is None or getattr(context, "skip_events", False):
             return None
@@ -578,6 +596,13 @@ class ScenarioRunner:
                     self.log(
                         f"press {button.value}: the current view is an error view, "
                         "which has no menu to focus; pressing without a focus gate"
+                    )
+                    return None
+                if view.get("view") in ("ActionMenu", "SystemSyncView"):
+                    self.log(
+                        f"press {button.value}: the current view is the system "
+                        f"{view.get('view')}, which is outside the ViewStack and "
+                        "reports no FOCUS; pressing without a focus gate"
                     )
                     return None
                 focus = trace.current_focus_event(view.get("view"))
@@ -896,6 +921,8 @@ class ScenarioRunner:
         considered.
         """
         mode = step.get("mode")
+        if mode in CONNECTION_PREPARATION_MODES:
+            return self._prepare_connection_state(step, context, mode)
         trace_mode = CONNECTION_TRACE_MODES[mode]
         if context.dry_run:
             return SKIPPED, f"would switch the simulator to {mode}", []
@@ -935,6 +962,66 @@ class ScenarioRunner:
                     "  A menu action that cannot be shown to have taken effect fails "
                     "the step; the start-up CONNECTION line is not evidence.\n"
                     + context.trace.failure_report(match)
+                )
+            time.sleep(0.25)
+
+    def _prepare_connection_state(
+        self, step: Step, context: _Context, mode: str
+    ) -> Tuple[str, str, List[str]]:
+        """Put the simulator into a state the app must *not* report as a mode.
+
+        ``wifi-unavailable`` removes the Wi-Fi connection but leaves Wi-Fi
+        initialized, so ``hasWifiCapability()`` stays true and the app keeps
+        returning to WIFI_CONNECTED on its poll tick instead of falling into
+        OFFLINE. That is the state a failing command sync is supposed to leave
+        by asking for a new Wi-Fi check.
+
+        Because the app is expected to stay put, the assertion is inverted: no
+        new ``E2E:CONNECTION`` line may appear during ``quiet_ms``. If one does,
+        the transition happened on a poll tick and a later OFFLINE line could not
+        be attributed to the command, so the step fails rather than letting the
+        scenario claim a cause it did not observe.
+        """
+        if context.dry_run:
+            return SKIPPED, f"would put the simulator into {mode!r}", []
+        if not context.driver.supports_connection_switch:
+            raise fixtures_module.ScenarioSkipped(
+                f"driver {context.driver.name!r} cannot change the connection mode "
+                "while the app runs. The simulator's menu is scripted only by the "
+                "native driver: under Wine its popups are drawn inside the window, "
+                "so there is no X-visible menu to drive. Run this scenario with "
+                "`--driver native`."
+            )
+        if context.trace is None:
+            raise AssertionFailure("internal error: trace log was not initialised")
+
+        quiet_s = min(step.get("quiet_ms", 3_000) / 1000.0, context.remaining())
+        context.trace.poll()
+        mark = len(context.trace.events)
+        evidence = context.driver.set_connection_mode(mode)
+        deadline = time.monotonic() + quiet_s
+        while True:
+            context.trace.poll()
+            fresh = context.trace.events[mark:]
+            changed = [event for event in fresh if event.event == "CONNECTION"]
+            if changed:
+                raise AssertionFailure(
+                    f"the app changed connection mode while {mode!r} was prepared, "
+                    "so a later OFFLINE line could not be attributed to the "
+                    "command:\n"
+                    "  new CONNECTION events: "
+                    + ", ".join(event.describe() for event in changed)
+                    + f"\n  driver: {evidence}\n"
+                    "  The app is expected to stay in WIFI_CONNECTED for at least "
+                    f"{quiet_s:.1f}s after this state is applied; a poll tick that "
+                    "leaves it first makes the command's effect unobservable."
+                )
+            if time.monotonic() >= deadline:
+                return (
+                    PASSED,
+                    f"{mode} prepared ({evidence}); no new E2E:CONNECTION within "
+                    f"{quiet_s:.1f}s",
+                    [],
                 )
             time.sleep(0.25)
 

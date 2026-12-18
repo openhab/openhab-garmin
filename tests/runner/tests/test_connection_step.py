@@ -9,6 +9,7 @@ scenario would be green without changing anything.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, List, Sequence
 
@@ -18,8 +19,8 @@ from e2e import engine
 from e2e.config import ConfigError, default_device_id, find_device
 from e2e.engine import ScenarioRunner, _Context
 from e2e.fixtures import ScenarioSkipped
-from e2e.scenarios import find_scenario, parse_steps
-from e2e.sim.base import CONNECTION_TRACE_MODES
+from e2e.scenarios import ScenarioError, find_scenario, parse_steps
+from e2e.sim.base import CONNECTION_TRACE_MODES, Button
 from e2e.trace import TraceLog
 
 STARTUP_BLE = ("E2E:LANGUAGE;code=eng", "E2E:CONNECTION;mode=BLE")
@@ -44,6 +45,7 @@ class _MenuDriver:
         self._lines: List[str] = list(lines)
         self._adds: List[str] = list(adds)
         self.calls: List[str] = []
+        self.pressed: List[tuple] = []
 
     def events(self) -> Sequence[str]:
         return list(self._lines)
@@ -52,6 +54,9 @@ class _MenuDriver:
         self.calls.append(mode)
         self._lines.extend(self._adds)
         return "Settings -> Connection Type -> BLE -> Not Connected <- keys"
+
+    def press(self, button, count: int = 1) -> None:
+        self.pressed.append((button, count))
 
 
 class _NoMenuDriver(_MenuDriver):
@@ -132,6 +137,80 @@ def test_a_driver_without_the_capability_skips_the_scenario(tmp_path: Path) -> N
     assert "--driver native" in str(error.value)
 
 
+def _prep_step(quiet_ms: int = 500):
+    return parse_steps(
+        [
+            {"action": "launch"},
+            # The preparation state is only valid from Wi-Fi, so the step list
+            # includes the switch that gets there.
+            {"action": "connection", "mode": "wifi"},
+            {"action": "connection", "mode": "wifi-unavailable", "quiet_ms": quiet_ms},
+        ],
+        "test",
+    )[2]
+
+
+def test_a_preparation_state_passes_when_the_app_stays_in_wifi(tmp_path: Path) -> None:
+    driver = _MenuDriver(STARTUP_WIFI)
+    status, message, _artifacts = _runner(tmp_path)._do_connection(
+        _prep_step(), _context(tmp_path, driver)
+    )
+    assert status == "passed", message
+    assert "no new E2E:CONNECTION" in message
+    assert driver.calls == ["wifi-unavailable"]
+
+
+def test_a_preparation_state_fails_when_a_poll_tick_leaves_wifi_first(
+    tmp_path: Path,
+) -> None:
+    """A transition on a tick cannot be attributed to the command that follows."""
+    driver = _MenuDriver(STARTUP_WIFI, adds=["E2E:CONNECTION;mode=OFFLINE"])
+    with pytest.raises(engine.AssertionFailure) as error:
+        _runner(tmp_path)._do_connection(_prep_step(), _context(tmp_path, driver))
+    assert "changed connection mode while 'wifi-unavailable' was prepared" in str(
+        error.value
+    )
+    assert "attributed to the command" in str(error.value)
+
+
+def test_a_preparation_state_is_rejected_outside_wifi() -> None:
+    steps = parse_steps(
+        [
+            {"action": "launch"},
+            {"action": "connection", "mode": "wifi-unavailable", "quiet_ms": 500},
+        ],
+        "test",
+    )
+    scenario = replace(find_scenario("extended/connection-ble-wifi"), steps=steps)
+    runner = ScenarioRunner(
+        scenario,
+        find_device(default_device_id()),
+        openhab_url="http://openhab.invalid:8080",
+        shim_url="http://shim.invalid:8080",
+        artifacts_dir=Path("/tmp/unused"),
+        driver_name="native",
+    )
+    with pytest.raises(ConfigError) as error:
+        runner._preflight()
+    assert "only applies while the app is in 'wifi'" in str(error.value)
+
+
+def test_a_quiet_window_is_rejected_on_an_app_mode() -> None:
+    with pytest.raises(ScenarioError) as error:
+        parse_steps(
+            [
+                {"action": "launch"},
+                {
+                    "action": "connection",
+                    "mode": "wifi",
+                    "quiet_ms": 1000,
+                },
+            ],
+            "test",
+        )
+    assert "only a preparation mode" in str(error.value)
+
+
 def test_a_dry_run_reports_the_intent_and_does_not_touch_the_driver(
     tmp_path: Path,
 ) -> None:
@@ -145,8 +224,6 @@ def test_a_dry_run_reports_the_intent_and_does_not_touch_the_driver(
 
 
 def test_preflight_rejects_a_transition_to_the_launch_mode() -> None:
-    from dataclasses import replace
-
     steps = parse_steps(
         [{"action": "launch"}, {"action": "connection", "mode": "ble"}], "test"
     )
@@ -166,6 +243,21 @@ def test_preflight_rejects_a_transition_to_the_launch_mode() -> None:
 
 def test_every_mode_has_a_trace_name() -> None:
     assert CONNECTION_TRACE_MODES == {"ble": "BLE", "wifi": "WIFI", "offline": "OFFLINE"}
+
+
+def test_a_press_in_the_system_action_menu_needs_no_focus(tmp_path: Path) -> None:
+    """The action menu is outside the ViewStack and never reports FOCUS."""
+    driver = _MenuDriver(
+        STARTUP_BLE + ("E2E:VIEW;category=sitemap;view=ActionMenu;depth=2",)
+    )
+    step = parse_steps(
+        [{"action": "launch"}, {"action": "press", "button": "ENTER"}], "test"
+    )[1]
+    status, message, _artifacts = _runner(tmp_path)._do_press(
+        step, _context(tmp_path, driver)
+    )
+    assert status == "passed", message
+    assert driver.pressed == [(Button.ENTER, 1)]
 
 
 def test_a_failed_input_press_includes_the_driver_diagnostics(tmp_path: Path) -> None:

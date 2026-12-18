@@ -81,7 +81,6 @@ from .wine import (
     DEFAULT_READY_TIMEOUT,
     ENV_KEY_PREFIX,
     KEY_HOLD_S,
-    MODE_INI_VALUES,
     PROVEN_KEYSYMS,
     ScreenRect,
     WineSimulatorDriver,
@@ -1793,11 +1792,16 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         The effect is still *not* claimed here. The engine requires a new
         ``E2E:CONNECTION;mode=<target>`` line from the app and fails the step
         without it (the lesson from #421: a click that returns 0 is not proof).
+        For a preparation state (``wifi-unavailable``) there is no such line to
+        require; the engine instead requires that the app's mode does not change.
         """
-        if mode not in MODE_INI_VALUES:
+        try:
+            selections = connection_menu_selections(mode)
+        except ValueError as error:
             raise DriverError(
-                f"unknown mode {mode!r}; expected one of {sorted(MODE_INI_VALUES)}"
-            )
+                f"unknown mode {mode!r}; expected one of ble, wifi, offline, "
+                "wifi-unavailable"
+            ) from error
         window = self._require_window()
         self._window_manager()
         self._focus_window(window)
@@ -1807,15 +1811,19 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             window, where="connection start"
         )
         evidence = [start_line]
-        evidence.extend(
-            self._drive_menu(window, selection) for selection in connection_menu_selections(mode)
-        )
+        evidence.extend(self._drive_menu(window, selection) for selection in selections)
         evidence.append(self._restore_input_after_menu(window, baseline))
         summary = "; ".join(evidence)
+        trace_mode = CONNECTION_TRACE_MODES.get(mode)
+        claim = (
+            f"the app must print E2E:CONNECTION;mode={trace_mode} or the step fails."
+            if trace_mode is not None
+            else "the app must stay in its current mode; a new E2E:CONNECTION line "
+            "means a poll tick left it before the command."
+        )
         self._record(
             f"connection mode -> {mode}: {summary}. The simulator state is not "
-            "the claim; the app must print E2E:CONNECTION;mode="
-            f"{CONNECTION_TRACE_MODES[mode]} or the step fails."
+            f"the claim; {claim}"
         )
         return summary
 

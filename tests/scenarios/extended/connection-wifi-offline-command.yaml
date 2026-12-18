@@ -1,0 +1,204 @@
+# Extended: a failing command sent from Wi-Fi moves the app to offline.
+#
+# `ConnectionManager`'s header states the contract: "A manually triggered command
+# sent via Wi-Fi fails => state transitions to OFFLINE". The intended path is:
+#
+#   1. In WIFI_CONNECTED, `BaseCommandRequest.sendCommand()` does not request
+#      directly; it hands the command to `CommandSyncDelegate` and starts sync
+#      mode (`onCommandDeferredToSync()`, then `sendCommand(...)`).
+#   2. The command fails, so `onCommandException()` -> `onSyncException()` ends
+#      the sync through `BaseSyncDelegate.onSyncFinished()`. The sync stop sets
+#      `_wifiCheckRequest` (`onStopSync()`), which is the only way a check is
+#      requested while the app already reports WIFI_CONNECTED.
+#   3. `onSyncFinished()` unblocks the sitemap loop and queues `PostSyncTask`,
+#      which issues a request; with no phone it fails with `isNoPhone()` and
+#      calls `tryWifiConnectionAndTriggerNextRequest()`.
+#   4. `consumeWifiCheckRequest()` is now true, so a Wi-Fi check runs; it reports
+#      Wi-Fi unavailable and `updateStateAndUi(OFFLINE)` runs.
+#
+# Step 2 is the measured behaviour, not an assumption. `BaseSyncDelegate`'s own
+# comments say the API's `onStopSync` behaviour differs per device and that on
+# some devices it fires on `notifySyncComplete(error)` while on others it does
+# not. Measured on the VM at `2ad8b9b`: it does **not** fire on
+# `notifySyncComplete(error)` alone. The app prints
+# `COMMAND;result=error;code=-104` and leaves the system sync screen up; the
+# app stays in WIFI_CONNECTED and no `E2E:CONNECTION` line follows. Dismissing
+# that screen with BACK — the user's action, the only trigger measured to work —
+# fires `onStopSync`, sets `_wifiCheckRequest`, and the post-sync request then
+# takes the check branch and prints `E2E:CONNECTION;mode=OFFLINE`.
+#
+# The transition is therefore **not automatic**: a failed Wi-Fi command alone
+# does not flip the app to offline; the user has to dismiss the sync screen.
+# The scenario drives that BACK deliberately, so a run that skips it keeps
+# reporting WIFI and fails the assertion rather than being made green. This is
+# also why the coverage note for `communication.transitions.wifi-to-offline`
+# says the dismissal is part of the proven path.
+#
+# Wi-Fi with a cached sitemap, not a Wi-Fi launch: a launch in `mode: wifi`
+# enters Garmin's system sync view, which stays on screen (see
+# `extended/wifi-mode`), so the app reports no `FOCUS` and no command can be sent
+# from it. Starting in BLE caches the sitemap from a real poll, and the switch to
+# Wi-Fi keeps that page interactive; the `wifi` step is the same proven
+# BLE -> Wi-Fi menu path as `extended/connection-ble-wifi`.
+#
+# Removing Wi-Fi cannot use `mode: offline`: that sets Wi-Fi to *Not Initialized*,
+# the app then has no Wi-Fi capability and leaves WIFI_CONNECTED on the next poll
+# tick before any command is sent. `wifi-unavailable` is a preparation state, not
+# an app mode: Wi-Fi is initialized but not connected, so the app keeps the
+# capability and stays in WIFI_CONNECTED, and the failed command sync is the only
+# thing that can request the check. The step fails if a new `E2E:CONNECTION`
+# line appears during its quiet window, so a transition on a tick cannot be
+# mistaken for the command's effect.
+#
+# The sitemap is `garmin_offline`: one top-level `Switch`, so the first press
+# opens its ON/OFF action menu and the second selects the command. It is far
+# below the simulator's lower Wi-Fi limit (see tests/docs/fixture-limits.md and
+# #298/#450). The action menu is a system view outside the app's ViewStack and
+# reports no `E2E:FOCUS`, so the press step drives it after the app's own
+# `VIEW;view=ActionMenu` line rather than waiting for a focus event that cannot
+# come.
+#
+# Needs `--driver native`; under `wine` the menu popups are in-window, so the
+# scenario is reported **skipped** with that reason, never passed.
+
+name: connection-wifi-offline-command
+description: A command sent over Wi-Fi after Wi-Fi is removed moves the app offline.
+tier: protocol
+suite: extended
+device: fenix7
+mode: ble
+fixture: fast-polling
+openhab:
+  profile: stable
+  sitemap: garmin_offline
+  items:
+    E2E_Toggle: "OFF"
+    E2E_Temperature: "18.5"
+language: eng
+timeout_s: 600
+
+covers:
+  - communication.transitions.wifi-to-offline
+  - communication.command-semantics
+manual_checks:
+  - >-
+    The transition is **not automatic**: the failed Wi-Fi command
+    (`E2E:COMMAND;result=error;code=-104`) leaves Garmin's system sync screen
+    up and the app stays in WIFI_CONNECTED; `onStopSync` (which sets the
+    Wi-Fi-check flag) was measured to fire only when that screen is dismissed
+    with BACK. The scenario drives that dismissal, and `onStopSync`'s
+    per-device behaviour is why the app cannot rely on it firing by itself.
+  - >-
+    The connection-mode indicator and the settings-menu "Connection mode" value
+    after the transition are review-only: no trace field carries the rendered
+    indicator, so compare `wifi-homepage` and `offline-after-command` by eye.
+  - >-
+    Whether the drawn sync screen or toast is the expected one is review-only;
+    the transition is asserted from the app's `E2E:CONNECTION` line.
+
+settings:
+  sitemap_0: garmin_offline
+
+steps:
+  - action: launch
+
+  - action: wait_for_request
+    description: The first sitemap request over BLE, so a sitemap is cached.
+    method: GET
+    path_prefix: /rest/sitemaps/garmin_offline
+    min_count: 1
+    timeout_ms: 60000
+
+  - action: wait_for_view
+    description: The homepage is on screen before the switch to Wi-Fi.
+    category: sitemap
+    view: HomepageMenu
+    timeout_ms: 60000
+
+  - action: screenshot
+    name: cached-homepage
+
+  # BLE -> Wi-Fi. The cached page stays on screen and keeps taking input.
+  - action: connection
+    mode: wifi
+    timeout_ms: 120000
+    description: The simulator's menu moves the app to Wi-Fi, which it must report.
+
+  - action: wait
+    ms: 2000
+
+  - action: screenshot
+    name: wifi-homepage
+
+  # Remove Wi-Fi without removing the capability. A new CONNECTION line during
+  # the quiet window fails the step: the app would have left WIFI_CONNECTED on a
+  # poll tick, and the command could not be shown to be the cause.
+  - action: connection
+    mode: wifi-unavailable
+    quiet_ms: 5000
+    description: Wi-Fi is disconnected; the app must still report WIFI.
+
+  # The command is the trigger. It is deferred to a Wi-Fi sync, which cannot
+  # connect; the sync stop is what asks for the Wi-Fi check that reaches OFFLINE.
+  #
+  # The homepage control is the toggle, so the first press opens its ON/OFF
+  # action menu and the second selects a command. Both presses are measured: the
+  # first by the app's `FOCUS`, the second by a settled screen change, because
+  # the system action menu reports no `FOCUS`.
+  - action: reset_shim
+
+  - action: press
+    button: ENTER
+    expect: input
+    timeout_ms: 8000
+
+  - action: wait_for_view
+    description: The toggle's ON/OFF action menu is on screen.
+    category: sitemap
+    view: ActionMenu
+    depth: 2
+    timeout_ms: 30000
+
+  - action: press
+    button: ENTER
+    expect: effect
+    timeout_ms: 15000
+
+  # The command request failed inside the Wi-Fi sync (-104: no Wi-Fi
+  # connection). The app reports the failure and leaves the system sync screen
+  # up. On the simulator `onStopSync` is the API's "user cancels the sync"
+  # callback, not something `notifySyncComplete(error)` triggers by itself, so
+  # the scenario dismisses that screen as a user would. This is the measured
+  # dependency: without the dismissal there is no new CONNECTION line.
+  - action: wait_for_event
+    description: The command over Wi-Fi failed inside the sync.
+    event: COMMAND
+    fields:
+      result: error
+      code: "-104"
+    timeout_ms: 30000
+
+  - action: wait_for_view
+    description: The system sync screen holds the failed command.
+    category: sync
+    view: SystemSyncView
+    timeout_ms: 30000
+
+  - action: press
+    button: BACK
+
+  - action: wait_for_event
+    description: The ended command sync asks for a Wi-Fi check and finds none.
+    event: CONNECTION
+    fields:
+      mode: OFFLINE
+    timeout_ms: 120000
+
+  - action: screenshot
+    name: offline-after-command
+
+  - action: assert
+    description: The command that failed over Wi-Fi never reached the server.
+    shim_requests:
+      method: POST
+      max_count: 0

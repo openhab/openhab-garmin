@@ -57,7 +57,7 @@ language: eng
 timeout_s: 600
 
 covers:
-  - communication.transitions
+  - communication.transitions.from-ble
   - communication.transition-data
   - communication.command-semantics
 manual_checks:

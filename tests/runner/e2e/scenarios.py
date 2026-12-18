@@ -62,6 +62,12 @@ from .trace import EVENT_FIELDS, validate_match_fields
 TIERS = ("protocol", "ui")
 SUITES = ("smoke", "regression", "extended")
 MODES = ("ble", "wifi", "offline")
+#: Additional ``connection`` targets that are simulator preparation states, not
+#: app modes. ``wifi-unavailable`` leaves Wi-Fi initialized but not connected:
+#: the app keeps ``hasWifiCapability()`` true, stays in WIFI_CONNECTED, and only
+#: a failed command sync forces the Wi-Fi check that can reach OFFLINE.
+CONNECTION_PREPARATION_MODES = ("wifi-unavailable",)
+CONNECTION_MODES = MODES + CONNECTION_PREPARATION_MODES
 LANGUAGES = ("eng", "deu", "fre", "ita", "spa", "pol")
 
 #: Worst case a single ``launch`` step can consume, in seconds. The Wine driver
@@ -479,16 +485,34 @@ def _step_connection(raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
     is rejected by the preflight, because the app only emits the event on a
     change, so such a step could only ever fail (or, worse, match the start-up
     line).
+
+    A **preparation** mode (``wifi-unavailable``) is not an app mode: the app
+    must *not* report a change, so the step instead requires a quiet window in
+    which no ``E2E:CONNECTION`` line appears. ``quiet_ms`` (default 3000) is the
+    length of that window and is rejected on an app mode, where it would only
+    weaken the assertion.
     """
-    _reject_unknown(raw, {"action", "mode", "timeout_ms", "description"}, where)
+    _reject_unknown(
+        raw, {"action", "mode", "timeout_ms", "quiet_ms", "description"}, where
+    )
     if "mode" not in raw:
         raise ScenarioError(f"{where}: 'mode' is required")
     params: Dict[str, Any] = {
-        "mode": _enum(raw["mode"], f"{where}.mode", MODES),
+        "mode": _enum(raw["mode"], f"{where}.mode", CONNECTION_MODES),
     }
     params["timeout_ms"] = _int(
         raw.get("timeout_ms", 60_000), f"{where}.timeout_ms", 1_000, 600_000
     )
+    if params["mode"] in CONNECTION_PREPARATION_MODES:
+        params["quiet_ms"] = _int(
+            raw.get("quiet_ms", 3_000), f"{where}.quiet_ms", 500, 60_000
+        )
+    elif "quiet_ms" in raw:
+        raise ScenarioError(
+            f"{where}.quiet_ms: only a preparation mode "
+            f"({', '.join(CONNECTION_PREPARATION_MODES)}) uses a quiet window; "
+            f"{params['mode']!r} must prove the new mode instead"
+        )
     if "description" in raw:
         params["description"] = _string(raw["description"], f"{where}.description")
     return params
