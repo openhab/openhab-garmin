@@ -972,12 +972,13 @@ pass to `--prg` is in the log rather than assumed.
 
 The coverage consequence is recorded in `tests/config/scope.yaml`:
 `communication.transitions.from-ble` (BLE → Wi-Fi and BLE → offline),
-`communication.transitions.to-ble` (Wi-Fi → BLE and offline → BLE) and
-`communication.transitions.wifi-to-offline` (the failed-command path) are
-covered by the four `connection-*` scenarios and the command scenario, and those
-scenarios are the only claim. `communication.transition-indicators` stays
-waived: the rendered indicator and the settings-menu value have no trace field,
-so the scenarios capture them and list the review in `manual_checks`.
+`communication.transitions.to-ble` (Wi-Fi → BLE and offline → BLE) are covered
+by the four `connection-*` scenarios, and those scenarios are the only claim.
+`communication.transitions.wifi-to-offline` is waived: its scenario was removed
+after 0/5 on a fresh runner session, and the app-side finding with the removed
+YAML is in #458. `communication.transition-indicators` stays waived: the
+rendered indicator and the settings-menu value have no trace field, so the
+scenarios capture them and list the review in `manual_checks`.
 `sitemap.theme` stays waived (night mode is still start-up only), and
 `lifecycle.connection-return` stays waived only for the error-view/latency part
 after a long outage.
@@ -2386,6 +2387,12 @@ cumulative menu actions in one Xvfb/GTK session, not container uptime. The press
 step fails rather than passing falsely, and a menu-heavy campaign needs a runner
 restart between sessions or a fix to the simulator's post-menu input state.
 
+**Operational rule.** Until #458 is fixed, restart
+`openhab-garmin-e2e-runner-1` between menu-heavy scenarios or campaigns, and
+never read a post-menu press failure as an app defect: the app is painted and
+focused, the key does not reach it, and the same scenario passes as the first
+menu-heavy run after a restart.
+
 On this build a plain XTEST **key tap** is not delivered to the window at all —
 only a held `keydown`/`keyup` reaches the app — so `native` sets
 `keyboard_hold = True` and every key it sends is held. Wine taps as before.
@@ -2649,10 +2656,10 @@ gate before `native` replaces `wine`, in this order:
 1. `extended/connection-wifi-offline-command`: the command must fail with
    `COMMAND;result=error;code=-104`, and the app must print `mode=OFFLINE` only
    after the system sync screen is dismissed (see "Wi-Fi to offline: the failed
-   command path and its pre-transition blocker"). **Currently waived:** the
-   scenario is 0/5 on a fresh runner session because the first press after the
+   command path and its pre-transition blocker"). **Removed:** the scenario was
+   deleted after 0/5 on a fresh runner session because its first press after the
    menu is lost once two other menu-heavy scenarios have run; the app-side path
-   is observed whenever the press lands.
+   and the removed YAML are recorded in #458.
 
 `python -m e2e run --all --dry-run` covers the wiring of all five without a
 simulator; it reports the switch as skipped, never passed.
@@ -2672,10 +2679,11 @@ refine that:
   guaranteed, and it is not the claim any scenario makes.
 - The app's documented path is the interesting one: a command sent from
   `WIFI_CONNECTED` is deferred to a Wi-Fi sync; the sync fails, and its stop asks
-  for a Wi-Fi check. To make the command the _cause_, the scenario first puts the
-  simulator into `wifi-unavailable` (Wi-Fi **Not Connected**, BLE Not
-  Connected): the capability stays true, so the app stays in `WIFI_CONNECTED`
-  and the quiet window proves it, and only the failed sync can request the check.
+  for a Wi-Fi check. To make the command the _cause_, the removed scenario put
+  the simulator into `wifi-unavailable` (Wi-Fi **Not Connected**, BLE Not
+  Connected): the capability stayed true, so the app stayed in
+  `WIFI_CONNECTED` and the quiet window proved it, and only the failed sync
+  could request the check.
 
 Measured: after the action-menu selection the app printed
 `E2E:COMMAND;result=error;code=-104` and
@@ -2691,7 +2699,7 @@ So the app's contract ("a manually triggered command sent via Wi-Fi fails =>
 state transitions to OFFLINE") holds on this simulator build only after the user
 dismisses the failed-sync screen. That is the API's per-device `onStopSync`
 behaviour that `BaseSyncDelegate` itself documents, not an app defect, and the
-scenario drives the dismissal rather than hiding the dependency.
+removed scenario drove the dismissal rather than hiding the dependency.
 
 **It is not automatic:** the failed command leaves the system sync screen up and
 no `onStopSync` fires; the user's `BACK` is the measured trigger. The coverage
@@ -2704,7 +2712,7 @@ dependency.
 | BLE → offline | **proven** | `connection-ble-offline`: new `E2E:CONNECTION;mode=OFFLINE`, menu popups observed |
 | Wi-Fi → BLE | **proven** | `connection-wifi-ble`: new `mode=BLE`, resumed request and `HomepageMenu` |
 | offline → BLE | **proven** | `connection-offline-ble`: new `mode=BLE`, resumed request and `HomepageMenu` replacing `S:OFFLINE` |
-| Wi-Fi → offline | **observed; waived on the harness input state** | `connection-wifi-offline-command`: `COMMAND;result=error;code=-104`, `BACK` dismisses the sync screen, then `mode=OFFLINE`; the scenario currently fails before the command after two other menu-heavy runs (see below) |
+| Wi-Fi → offline | **observed; scenario removed after 0/5; waived** | `COMMAND;result=error;code=-104`, sync screen still up, `BACK` dismisses it, then `mode=OFFLINE`; the post-menu press is lost after two other menu-heavy runs (see below and #458) |
 
 The non-determinism above is still true of a **bare** switch, which is why no
 scenario asserts one; `communication.transitions.wifi-to-offline` is the command
@@ -2715,25 +2723,27 @@ Measured on a freshly restarted runner container (2026-12-18, final code):
 `connection-wifi-offline-command` 0/5. The one `connection-offline-ble` failure
 was the documented menu-open flake
 (`the simulator's menu did not open after 3 attempt(s), so no arrow was sent`).
+The command scenario was **removed** after the 0/5 run; the app-side path and the
+removed YAML are in #458.
 
 The command failures are all the same pre-transition condition: the first press
 after the simulator's connection menu produced `no input from 2 presses`,
 `mechanism=keyboard`, `screen=0px` and no app event, while the app was painted
 and focused (the failure capture was pixel-identical to the Wi-Fi homepage,
-`compare -metric AE` = 0). The earlier command passes (4/7) were each the
-**first menu-heavy run after a container restart**; once two other menu-heavy
-scenarios had run in the same X session, every command run lost that press.
-`docker restart openhab-garmin-e2e-runner-1` restored delivery for the next
-first run. The condition is therefore cumulative menu actions in one Xvfb/GTK
-session, not wall-clock container uptime, and it is a harness/simulator
+`compare -metric AE` = 0). Over the earlier repeated runs it passed 4/7, and
+every pass was the **first menu-heavy run after a container restart**. Once two
+other menu-heavy scenarios had run in the same X session, every command run lost
+that press. `docker restart openhab-garmin-e2e-runner-1` restored delivery for
+the next first run. The condition is therefore cumulative menu actions in one
+Xvfb/GTK session, not wall-clock container uptime, and it is a harness/simulator
 input-state blocker, not an app failure. A reordered variant that sent the
 command before the Wi-Fi removal failed at the same post-menu press, so the
 command's position in the sequence does not avoid it.
 
-Until that input state is fixed, `communication.transitions.wifi-to-offline` is
-**waived with these numbers** rather than claimed green; the scenario stays in
-the tree as the documented attempt and still asserts the app's trace when the
-press lands.
+`communication.transitions.wifi-to-offline` is **waived with these numbers**
+rather than claimed green. The scenario was removed following the repository's
+precedent for the bare Wi-Fi -> offline case; the app-side finding and the YAML
+are preserved in #458.
 
 Two related facts, so they are not re-derived:
 

@@ -357,16 +357,18 @@ waivers:
       The app-side path was observed (COMMAND;result=error;code=-104, the system
       sync screen, BACK, then E2E:CONNECTION;mode=OFFLINE), and the transition
       needs that user dismissal because onStopSync does not fire on
-      notifySyncComplete(error) alone. The scenario cannot reach the command
-      reliably, though: on a freshly restarted runner container at 0f84a51 it
-      passed 0/5, and every failure was the first press after the simulator's
-      connection menu producing "no input from 2 presses", mechanism=keyboard,
-      screen=0px and no app event while the app was painted and focused. The
-      earlier passes were each the first menu-heavy run after a container
-      restart; after two other menu-heavy scenarios in the same Xvfb/GTK
-      session the press is lost, and docker restart restores it. That is a
-      harness/simulator input-state blocker, not an app failure. Waived until
-      it is fixed; the scenario remains in the tree as the documented attempt.
+      notifySyncComplete(error) alone. The scenario was **removed** because it
+      cannot reach the command reliably: 0/5 on a freshly restarted runner
+      container, and 4/7 over the earlier repeated runs where every pass was the
+      first menu-heavy run after a restart. Every failure was the first press
+      after the simulator's connection menu producing "no input from 2 presses",
+      mechanism=keyboard, screen=0px and no app event while the app was painted
+      and focused (the failure capture was pixel-identical to the Wi-Fi
+      homepage; compare -metric AE = 0). The condition is cumulative menu
+      actions in one Xvfb/GTK session, not container uptime; docker restart
+      restores the next first run, and reordering the command before the removal
+      does not avoid it. That is a harness/simulator input-state blocker, not an
+      app failure; the removed YAML and the full measurements are in #458.
       Measured on the fresh container: connection-wifi-ble 5/5,
       connection-offline-ble 4/5, connection-wifi-offline-command 0/5.
 
