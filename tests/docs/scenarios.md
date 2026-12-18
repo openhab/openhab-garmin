@@ -380,10 +380,19 @@ The scenarios are `extended/connection-ble-wifi` and
 `extended/connection-ble-offline` (away from BLE), `extended/connection-wifi-ble`
 and `extended/connection-offline-ble` (back to BLE, with polling resuming and the
 homepage rebuilt), and `extended/connection-wifi-offline-command` (a command sent
-from Wi-Fi after the network is removed). Each switches state through the menu and
-asserts the new mode from the app, and each covers its direction id in
+from Wi-Fi after the network is removed). The reverse legs switch state through
+the menu and assert the new mode from the app; each covers its direction id in
 `tests/config/scope.yaml` separately, so a blocked direction cannot read green
 because another one passes.
+
+`connection-wifi-offline-command` is retained as the documented command-path
+attempt, but `communication.transitions.wifi-to-offline` is currently **waived**
+on a harness input-state blocker. After two other menu-heavy scenarios in one
+Xvfb/GTK session, its first press after the simulator menu is lost (`no input
+from 2 presses`, `screen=0px`, no app event) while the app is painted and
+focused; a runner restart restores the next first run. The app-side path was
+observed whenever the press landed: `COMMAND;result=error;code=-104`, the system
+sync screen, `BACK` to dismiss it, then `E2E:CONNECTION;mode=OFFLINE`.
 
 **A preparation state is not an app mode.** `mode: wifi-unavailable` drives
 `WiFi: Not Connected` and `BLE: Not Connected`: Wi-Fi stays initialized, so the

@@ -78,7 +78,6 @@ language: eng
 timeout_s: 600
 
 covers:
-  - communication.transitions.wifi-to-offline
   - communication.command-semantics
 manual_checks:
   - >-
@@ -88,6 +87,13 @@ manual_checks:
     Wi-Fi-check flag) was measured to fire only when that screen is dismissed
     with BACK. The scenario drives that dismissal, and `onStopSync`'s
     per-device behaviour is why the app cannot rely on it firing by itself.
+  - >-
+    The scenario is currently **waived for the transition** (see the
+    `communication.transitions.wifi-to-offline` waiver): after two other
+    menu-heavy runs in the same Xvfb/GTK session, its first press after the
+    simulator menu is lost (`no input from 2 presses`, `screen=0px`, no app
+    event, app painted and focused). The app-side path is observed whenever
+    that press lands; the harness input state is the blocker.
   - >-
     The connection-mode indicator and the settings-menu "Connection mode" value
     after the transition are review-only: no trace field carries the rendered

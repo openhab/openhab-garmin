@@ -2371,16 +2371,20 @@ Focus is re-established after the menu, and a mismatch is recorded rather than
 failed, because `press()` re-focuses the window immediately before every key or
 click; failing on a transient mismatch would only add false negatives.
 
-**A long-lived runner container degrades.** On 2026-12-18 at `2ad8b9b` the
-command scenario failed five consecutive runs at its first press after a menu:
+**The X session's input state degrades with cumulative menu actions.** On
+2026-12-18 at `0f84a51` a freshly restarted container ran the three transition
+scenarios five times each: `connection-wifi-ble` 5/5,
+`connection-offline-ble` 4/5 and `connection-wifi-offline-command` 0/5. Every
+command failure was its first press after a connection menu:
 `no input from 2 presses`, `mechanism=keyboard`, `screen=0px`, no app event,
-with the app painted (the failure capture was pixel-identical to the homepage,
-`compare -metric AE` = 0) and the X focus on the simulator. The same head had
-passed twice earlier. `docker restart openhab-garmin-e2e-runner-1` restored
-delivery on the very next run. The container had been up for three days and had
-driven dozens of menu actions, so this is a container/Xvfb/GTK state condition,
-not an app or scenario condition. The press step fails rather than passing
-falsely, and a menu-heavy campaign should restart the runner container first.
+with the app painted and focused (the failure capture was pixel-identical to the
+Wi-Fi homepage, `compare -metric AE` = 0). The command scenario passed only as
+the first menu-heavy run after a restart; after two other menu-heavy scenarios
+in the same session it failed, and `docker restart
+openhab-garmin-e2e-runner-1` restored the next first run. The trigger is
+cumulative menu actions in one Xvfb/GTK session, not container uptime. The press
+step fails rather than passing falsely, and a menu-heavy campaign needs a runner
+restart between sessions or a fix to the simulator's post-menu input state.
 
 On this build a plain XTEST **key tap** is not delivered to the window at all —
 only a held `keydown`/`keyup` reaches the app — so `native` sets
@@ -2644,13 +2648,16 @@ gate before `native` replaces `wine`, in this order:
    `HomepageMenu`; the offline start must replace its `S:OFFLINE` view.
 1. `extended/connection-wifi-offline-command`: the command must fail with
    `COMMAND;result=error;code=-104`, and the app must print `mode=OFFLINE` only
-   after the system sync screen is dismissed (see "Wi-Fi to offline is
-   deterministic through the failed command").
+   after the system sync screen is dismissed (see "Wi-Fi to offline: the failed
+   command path and its pre-transition blocker"). **Currently waived:** the
+   scenario is 0/5 on a fresh runner session because the first press after the
+   menu is lost once two other menu-heavy scenarios have run; the app-side path
+   is observed whenever the press lands.
 
 `python -m e2e run --all --dry-run` covers the wiring of all five without a
 simulator; it reports the switch as skipped, never passed.
 
-### Wi-Fi to offline is deterministic through the failed command
+### Wi-Fi to offline: the failed command path and its pre-transition blocker
 
 An earlier revision of this file treated Wi-Fi → offline as non-deterministic: a
 bare menu switch from `WIFI_CONNECTED` passed at `d8b9490` and failed at
@@ -2663,7 +2670,7 @@ refine that:
   tick — the connection step took 14.3 s including the menu action, and the
   scenario before it had left a live poll timer. That is reachable, not
   guaranteed, and it is not the claim any scenario makes.
-- The deterministic path is the app's own documented one: a command sent from
+- The app's documented path is the interesting one: a command sent from
   `WIFI_CONNECTED` is deferred to a Wi-Fi sync; the sync fails, and its stop asks
   for a Wi-Fi check. To make the command the _cause_, the scenario first puts the
   simulator into `wifi-unavailable` (Wi-Fi **Not Connected**, BLE Not
@@ -2697,32 +2704,36 @@ dependency.
 | BLE → offline | **proven** | `connection-ble-offline`: new `E2E:CONNECTION;mode=OFFLINE`, menu popups observed |
 | Wi-Fi → BLE | **proven** | `connection-wifi-ble`: new `mode=BLE`, resumed request and `HomepageMenu` |
 | offline → BLE | **proven** | `connection-offline-ble`: new `mode=BLE`, resumed request and `HomepageMenu` replacing `S:OFFLINE` |
-| Wi-Fi → offline | **proven through the failed command** | `connection-wifi-offline-command`: `COMMAND;result=error;code=-104`, `BACK` dismisses the sync screen, then `mode=OFFLINE` |
+| Wi-Fi → offline | **observed; waived on the harness input state** | `connection-wifi-offline-command`: `COMMAND;result=error;code=-104`, `BACK` dismisses the sync screen, then `mode=OFFLINE`; the scenario currently fails before the command after two other menu-heavy runs (see below) |
 
 The non-determinism above is still true of a **bare** switch, which is why no
 scenario asserts one; `communication.transitions.wifi-to-offline` is the command
 path only.
 
-Measured reliability of the five legs at `2ad8b9b` (final code):
-`connection-wifi-ble` 4/4, `connection-offline-ble` 4/5,
-`connection-wifi-offline-command` 4/7, `connection-ble-wifi` 4/4 and
-`connection-ble-offline` 1/1 (revalidated after the activation-key change, not
-campaigned). None of the failures was a wrong assertion:
+Measured on a freshly restarted runner container (2026-12-18, final code):
+`connection-wifi-ble` 5/5, `connection-offline-ble` 4/5 and
+`connection-wifi-offline-command` 0/5. The one `connection-offline-ble` failure
+was the documented menu-open flake
+(`the simulator's menu did not open after 3 attempt(s), so no arrow was sent`).
 
-- One `connection-offline-ble` run failed at its first menu selection with
-  `the simulator's menu did not open after 3 attempt(s), so no arrow was sent` —
-  the documented accelerator flake, and the step failed instead of pressing
-  blind.
-- Two command runs failed at the first press after the menu with
-  `no input from 2 presses`, `mechanism=keyboard`, `screen=0px`, no app event.
-  The failure capture was pixel-identical to the Wi-Fi homepage
-  (`compare -metric AE` = 0) and the X focus was on the simulator, so the app was
-  painted and focused but received nothing. The runner container had been up for
-  three days; `docker restart openhab-garmin-e2e-runner-1` restored delivery and
-  the next run passed. See "Input after the simulator's own menu".
-- One command run after a container restart failed before its first step: the
-  simulator never produced a window (a fresh `/tmp` forces a PRG rebuild and a
-  cold start). The next run passed.
+The command failures are all the same pre-transition condition: the first press
+after the simulator's connection menu produced `no input from 2 presses`,
+`mechanism=keyboard`, `screen=0px` and no app event, while the app was painted
+and focused (the failure capture was pixel-identical to the Wi-Fi homepage,
+`compare -metric AE` = 0). The earlier command passes (4/7) were each the
+**first menu-heavy run after a container restart**; once two other menu-heavy
+scenarios had run in the same X session, every command run lost that press.
+`docker restart openhab-garmin-e2e-runner-1` restored delivery for the next
+first run. The condition is therefore cumulative menu actions in one Xvfb/GTK
+session, not wall-clock container uptime, and it is a harness/simulator
+input-state blocker, not an app failure. A reordered variant that sent the
+command before the Wi-Fi removal failed at the same post-menu press, so the
+command's position in the sequence does not avoid it.
+
+Until that input state is fixed, `communication.transitions.wifi-to-offline` is
+**waived with these numbers** rather than claimed green; the scenario stays in
+the tree as the documented attempt and still asserts the app's trace when the
+press lands.
 
 Two related facts, so they are not re-derived:
 
