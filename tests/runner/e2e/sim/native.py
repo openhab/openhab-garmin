@@ -957,21 +957,25 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             super().wait_ready(timeout_s)
             if not _paint_gate_enabled():
                 break
-            if self._last_view_category() == "error":
-                # A configuration-error view is shown directly, not through the
-                # glance-to-app transition the gate exists for. On edge540 it
-                # differs from the glance by only ~1132 px (the screen is dark
-                # and small), so the pixel check would restart a correct run.
+            if (
+                self._last_view_category() == "error"
+                and self._initial_view_category() == "error"
+            ):
+                # A configuration error is shown directly as the app's initial
+                # view, not through the glance-to-app transition the gate
+                # exists for. On edge540 it differs from the glance by only
+                # ~1132 px (the screen is dark and small), so the pixel check
+                # would restart a correct run.
                 self._record(
-                    "paint gate: the app is on the error view, so there is no "
-                    "glance-to-app transition to gate"
+                    "paint gate: the error view is the app's initial view, so "
+                    "there is no glance-to-app transition to gate"
                 )
                 break
             if not self._app_painted():
                 if attempt >= attempts:
                     raise DriverError(
-                        "the app is open (E2E:CONNECTION and a sitemap view) but "
-                        f"its view was not painted after {attempts} fresh "
+                        "the app is open (its trace reports a view) but that "
+                        f"view was not painted after {attempts} fresh "
                         "simulator starts: the screen still matches the glance.\n"
                         "This is the simulator's glance-to-app transition "
                         "stalling, not an input problem: no key reaches the app "
@@ -998,6 +1002,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
     def _last_view_category(self) -> Optional[str]:
         """Category of the newest ``E2E:VIEW``, or ``None`` when there is none."""
         for event in reversed(parse_lines(list(self.events()))):
+            if event.event == "VIEW":
+                return event.get("category")
+        return None
+
+    def _initial_view_category(self) -> Optional[str]:
+        """Category of the first ``E2E:VIEW`` after launch, or ``None``.
+
+        The paint gate exempts a directly shown error view: the configuration
+        error is the app's initial view and on a small device it can be only
+        ~1132 px from the glance (#446). An error view reached after a
+        ``LoadingView`` or a sitemap view went through the same glance-to-app
+        transition as any other view, so it is gated: the stall was measured at
+        749 px on ``regression/unsupported-widget``, where the painted error
+        view is 8,609 px from the glance (#462).
+        """
+        for event in parse_lines(list(self.events())):
             if event.event == "VIEW":
                 return event.get("category")
         return None

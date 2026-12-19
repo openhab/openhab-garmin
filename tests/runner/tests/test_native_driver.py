@@ -875,6 +875,36 @@ def test_the_paint_gate_skips_a_directly_shown_error_view(
     assert "no glance-to-app transition" in log
 
 
+def test_the_paint_gate_restarts_an_error_view_reached_after_another_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error after LoadingView went through the glance-to-app transition.
+
+    `regression/unsupported-widget` reaches S:JSON from the LoadingView. A
+    stalled launch leaves the screen on the glance (749 px, #462), while the
+    painted error view is 8,609 px away, so the gate must still run.
+    """
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    painted = [False, True]
+    restarts: list = []
+    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+    driver._events = [
+        (0.0, "E2E:VIEW;category=sitemap;view=LoadingView;depth=1"),
+        (0.0, "E2E:ERRORVIEW;id=S:JSON;code=-"),
+        (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
+    ]
+
+    driver.wait_ready(0.1)
+
+    assert restarts == [1], "a stalled error view is still a stalled launch"
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert "the app is open but not painted" in log
+    assert "no glance-to-app transition to gate" not in log
+
+
 def test_the_paint_gate_fails_after_its_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

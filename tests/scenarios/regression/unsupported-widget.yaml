@@ -14,6 +14,17 @@
 # when the error view appears regardless. Removing the presses makes the
 # scenario fail if they ever were load-bearing.
 #
+# The error view is not the app's initial view: it follows the LoadingView. The
+# launch paint gate therefore restarts a simulator whose glance-to-app
+# transition never painted (#446); the gate's exemption is for a directly shown
+# initial error view only (#462).
+#
+# Budget: measured on the VM at `0b94571` with the gate active, a clean launch
+# takes 57-64 s and one paint-gate restart adds about 46 s (one run needed four
+# restarts: 242.2 s). The gate allows six fresh starts, so five restarts plus a
+# successful launch are about 294 s; 420 s holds that documented worst case
+# with the screenshot and asserts, as `localisation-toast-offline-command` does.
+#
 # A healthy render and the exact error screen are still proven by the golden.
 
 name: unsupported-widget
@@ -29,7 +40,7 @@ openhab:
   items:
     E2E_ColorLight: "0,0,100"
 language: eng
-timeout_s: 300
+timeout_s: 420
 
 covers:
   - sitemap.element-types

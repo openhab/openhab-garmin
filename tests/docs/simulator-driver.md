@@ -132,9 +132,16 @@ Issue #446 measured three defects, all below the harness:
    `CONNECTION` and **no** `SITEMAP`; readiness accepts that state and the
    scenario asserts it. That startup state is only reachable with the widget
    manifest, so those scenarios select `build_profile: without-glance`. The gate
-   does not restart an app that is on its error view: the view is shown directly,
-   not through the glance-to-app transition, and on edge540 it differs from the
-   glance by only ~1132 px.
+   does not restart an app whose **initial** view is the error view: that view is
+   shown directly, not through the glance-to-app transition, and on edge540 it
+   differs from the glance by only ~1132 px.
+
+   An error view reached **after** a `LoadingView` or a sitemap view is a
+   different case and is gated. `regression/unsupported-widget` produces
+   `S:JSON` while the sitemap is applied, after the `LoadingView`; its painted
+   error view is 8,609 px from the glance, and a stalled launch matches the
+   glance at the usual 749 px. The gate therefore restarts that stall instead of
+   accepting a capture the app never painted (#462).
 
    Counts in a clean container (no concurrent runs): 8/8 runs of
    `smoke/input-delivery-first-press` passed, every launch opened on retry 1 and
@@ -1122,9 +1129,12 @@ window-manager restart. Only a new simulator process paints.
 pre-launch glance (and rejects a blank window, which has 2 colours) and restarts the
 simulator and app when the app was not painted, up to `NATIVE_PAINT_GATE_ATTEMPTS` (6).
 Only the not-painted state is retried: a readiness error is surfaced immediately, and an
-app that is on its **error view** is not gated at all, because that view is shown directly
-rather than through the glance-to-app transition (edge540's configuration error view
-differs from the glance by only ~1132 px, so the pixel check would restart a correct run).
+app whose **initial view** is the error view is not gated, because that view is shown
+directly rather than through the glance-to-app transition (edge540's configuration error
+view differs from the glance by only ~1132 px, so the pixel check would restart a correct
+run). An error view reached after a `LoadingView` or a sitemap view did go through that
+transition and is gated: on `regression/unsupported-widget` the painted `S:JSON` view is
+8,609 px from the glance and a stalled launch is 749 px, so the gate tells them apart (#462).
 `E2E_NATIVE_PAINT_GATE=0` disables it for measurement. A restart discards
 an app that may already have consumed a one-shot scenario rule (`times: N`), so the engine
 re-applies the scenario's startup shim rules through `driver.on_restart`.
