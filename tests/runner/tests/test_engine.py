@@ -1408,6 +1408,90 @@ def test_a_press_with_no_app_input_names_how_many_presses_were_ignored() -> None
     assert "keyboard" in message
 
 
+def test_a_press_that_landed_on_a_system_view_says_so() -> None:
+    """Measured at #458: the missing INPUT was a system screen, not a lost key.
+
+    The scenario pressed ENTER after the simulator's connection menu; the app had
+    already been driven onto its system sync screen by the menu's ``Return`` (which
+    is also SELECT), so the press was delivered to a screen outside the ViewStack
+    that reports no ``E2E:INPUT``. Two sessions read that as a key that never
+    arrived. The failure must name the view, because only the newest ``VIEW``
+    tells the two apart.
+    """
+    from e2e.sim.wine import PressResult
+
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+    sync_view = "E2E:VIEW;category=sync;view=SystemSyncView;depth=1"
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            return PressResult(
+                button=button.value,
+                mechanism="keyboard",
+                detail="keysym Return",
+                attempts=("attempt 1: keyboard (keysym Return); effect=none",),
+            )
+
+        def events(self):
+            return (LOADING, MENU, sync_view)
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = _Driver()
+    context.dry_run = False
+    context.trace = None
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(_focus_step(button="ENTER", expect="input"), context)
+
+    message = str(error.value)
+    assert "sync/SystemSyncView" in message
+    assert "reports no E2E:INPUT" in message
+    assert "a simulator menu key that also maps to a device button" in message
+
+
+def test_a_press_failure_on_a_sitemap_view_does_not_blame_a_system_screen() -> None:
+    """The note is only for system views; a homepage press failure keeps its text."""
+    from e2e.sim.wine import PressResult
+
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            return PressResult(
+                button=button.value,
+                mechanism="keyboard",
+                detail="keysym Return",
+                attempts=("attempt 1: keyboard (keysym Return); effect=none",),
+            )
+
+        def events(self):
+            return (LOADING, MENU)
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = _Driver()
+    context.dry_run = False
+    context.trace = None
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(_focus_step(button="ENTER", expect="input"), context)
+
+    assert "system view" not in str(error.value)
+
+
 # ---------------------------------------------------------------------------
 # a press waits for the view to take input, not just to exist
 # ---------------------------------------------------------------------------

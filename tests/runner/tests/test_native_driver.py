@@ -9,6 +9,7 @@ VM (see tests/docs/simulator-driver.md).
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -510,6 +511,84 @@ def test_the_preparation_state_disconnects_wifi_without_uninitializing_it(
     assert "BLE -> Not Connected" in evidence
     assert "Not Initialized" not in evidence
     assert "must stay in its current mode" in driver._log_path.read_text(encoding="utf-8")
+
+
+def _menu_driver(tmp_path: Path, monkeypatch, leak: str = ""):
+    """A native driver whose simulated menu bar opens and closes on demand.
+
+    ``leak`` is an app console line appended while the activation key is sent,
+    which is how the app's own report of a device press looks.
+    """
+    driver = create_driver("native", layout=_layout(tmp_path))
+    state = {"open": False}
+
+    def children():
+        return [1] + ([99] if state["open"] else [])
+
+    def run(command, **kwargs):  # noqa: ANN001
+        verb = command[1]
+        if verb == "keydown" and command[-1] == "alt":
+            state["open"] = True
+        elif verb == "key" and command[-1] in ("Escape", "Return", "KP_Enter"):
+            state["open"] = False
+        elif verb == "keydown" and command[-1] in ("Escape", "Return", "KP_Enter"):
+            state["open"] = False
+            if leak and command[-1] == "KP_Enter":
+                with driver._events_lock:
+                    driver._events.append((time.monotonic(), leak))
+        window = int(command[2]) if command[0] == "xwininfo" else None
+        text = VIEWABLE if window == 99 else ""
+        return type("Completed", (), {"returncode": 0, "stdout": text, "stderr": ""})()
+
+    driver._children_ids = children
+    driver._window_name = lambda window: "CIQ Simulator"
+    monkeypatch.setattr(driver, "_run", run)
+    monkeypatch.setattr(driver, "_focus_window", lambda window: None)
+    monkeypatch.setattr(driver, "_window_focus", lambda: "2097164")
+    monkeypatch.setattr(driver, "_require_window", lambda: "2097164")
+    monkeypatch.setattr("e2e.sim.native.MENU_OPEN_TIMEOUT_S", 0.02)
+    monkeypatch.setattr("e2e.sim.native.time.sleep", lambda seconds: None)
+    driver._log_path = tmp_path / "driver.log"
+    return driver
+
+
+def test_a_menu_action_that_reaches_the_app_fails_and_names_the_leak(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Measured at #458: `Return` is also SELECT, so the menu pressed the watch.
+
+    A drained menu is only safe when the app receives nothing: an activation key
+    the device maps runs the focused control, and the press the scenario sends
+    next then meets an app that is already somewhere else.
+    """
+    driver = _menu_driver(
+        tmp_path,
+        monkeypatch,
+        leak="E2E:INPUT;button=select;view=HomepageMenu;depth=1",
+    )
+
+    with pytest.raises(DriverError) as error:
+        driver.set_connection_mode("wifi")
+
+    message = str(error.value)
+    assert "reached the app as device input" in message
+    assert "INPUT x1" in message
+    assert "`Return` is SELECT" in message
+    assert "KP_Enter" in message
+
+
+def test_a_menu_action_with_no_app_input_records_the_clean_line(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The positive evidence a green run needs: the plan's key is not a button."""
+    driver = _menu_driver(tmp_path, monkeypatch)
+
+    evidence = driver.set_connection_mode("wifi")
+
+    assert evidence.count("no app input during the action") == 2
+    log = (tmp_path / "driver.log").read_text(encoding="utf-8")
+    assert "connection menu: Settings -> Connection Type -> WiFi -> Connected" in log
+    assert "KP_Enter" in log
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the X bit is not meaningful on Windows")

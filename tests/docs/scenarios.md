@@ -384,14 +384,16 @@ state through the menu and assert the new mode from the app; each covers its
 direction id in `tests/config/scope.yaml` separately, so a blocked direction
 cannot read green because another one passes.
 
-The command-triggered Wi-Fi -> offline scenario was **removed** because it
-failed 0/5 on a fresh runner session: after two other menu-heavy scenarios in
-one Xvfb/GTK session, its first press after the simulator menu was lost (`no
-input from 2 presses`, `screen=0px`, no app event) while the app was painted and
-focused. The app-side path was observed whenever the press landed:
-`COMMAND;result=error;code=-104`, the system sync screen, `BACK` to dismiss it,
-then `E2E:CONNECTION;mode=OFFLINE`. The direction stays waived with those
-numbers, and the removed YAML is preserved in #458.
+The command-triggered Wi-Fi -> offline scenario is **not in the tree**. It was
+removed after 0/5, and #458 measured why: the menu plan of the time activated
+items with `Return`, which the simulator also maps to SELECT, so the menu itself
+pressed the watch, the resulting Wi-Fi command failed, and the app was on its
+system sync screen when the scenario pressed ENTER - a screen that reports no
+`E2E:INPUT`, which read as a lost key. With `KP_Enter` (#457) the post-menu press
+is delivered (17/17 measured), but the restored scenario still passed only 2/4
+and 2/5 because the final `OFFLINE` depends on a user `BACK` landing while the
+failed sync is still active, and a later `BACK` does not call `onStopSync`. The
+direction stays waived with those numbers, and the YAML is preserved in #458.
 
 **A preparation state is not an app mode.** `mode: wifi-unavailable` drives
 `WiFi: Not Connected` and `BLE: Not Connected`: Wi-Fi stays initialized, so the
