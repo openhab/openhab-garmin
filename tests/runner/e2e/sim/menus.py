@@ -103,8 +103,11 @@ CONNECTION_MENU_IDS: Tuple[Tuple[str, str, int], ...] = (
 #: * ``wifi-unavailable``: a **preparation state, not an app mode**. Wi-Fi is
 #:   initialized but not connected, so ``hasWifiCapability()`` is true and the
 #:   app stays in WIFI_CONNECTED on its poll tick; only a failed command sync
-#:   asks for a new Wi-Fi check and reaches OFFLINE. That is the path
-#:   ``extended/connection-wifi-offline-command`` exercises.
+#:   asks for a new Wi-Fi check and reaches OFFLINE. The state exists for the
+#:   command-triggered Wi-Fi -> offline path; its scenario is not in the tree
+#:   because the cancel that requests the check is not deterministic here
+#:   (tests/config/scope.yaml, #458), but the state is still the only way to
+#:   drive that path without the app leaving WIFI_CONNECTED on a tick.
 #:
 #: Wi-Fi is applied before BLE: with the reverse order the app can observe the
 #: phone leaving while Wi-Fi is still in its previous state and pass through

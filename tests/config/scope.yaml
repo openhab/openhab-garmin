@@ -340,8 +340,9 @@ waivers:
   # `communication.transitions.from-ble` (connection-ble-wifi and
   # connection-ble-offline), `communication.transitions.to-ble`
   # (connection-wifi-ble and connection-offline-ble) and
-  # `communication.transitions.wifi-to-offline`
-  # (connection-wifi-offline-command). Each asserts a NEW E2E:CONNECTION line
+  # `communication.transitions.wifi-to-offline`, which has no scenario: its
+  # command-triggered path is measured but not deterministic here (the waiver
+  # below records both facts). Each scenario asserts a NEW E2E:CONNECTION line
   # after the menu action, and a green run only counts when the driver log shows
   # the menu opening for that selection. The indicator rendering itself is still
   # unattested.
