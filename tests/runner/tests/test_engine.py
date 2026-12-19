@@ -1492,6 +1492,95 @@ def test_a_press_failure_on_a_sitemap_view_does_not_blame_a_system_screen() -> N
     assert "system view" not in str(error.value)
 
 
+def test_a_press_failure_that_matches_a_degraded_session_says_so() -> None:
+    """Measured at #461: no event, 0px, a normal view, focus on the simulator.
+
+    Four smoke scenarios failed that way after ~20 runs in one long session and
+    passed 4/4 after a container restart. The message must send the reader to the
+    session before the app, and it must stay a failure.
+    """
+    from e2e.sim.wine import PressResult
+
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            return PressResult(
+                button=button.value,
+                mechanism="keyboard",
+                detail="keysym Return",
+                screen_delta=0,
+                attempts=("attempt 1: keyboard (keysym Return); effect=none",),
+            )
+
+        def events(self):
+            return (LOADING, MENU)
+
+        def window_is_focused(self):
+            return True
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = _Driver()
+    context.dry_run = False
+    context.trace = None
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(_focus_step(button="ENTER", expect="input"), context)
+
+    message = str(error.value)
+    assert "degrading over a long run" in message
+    assert "Restart openhab-garmin-e2e-runner-1" in message
+    assert "#461" in message
+    assert "no input from" in message, "it must still fail, not retry or pass"
+
+
+def test_a_press_failure_with_the_window_not_focused_does_not_blame_the_session() -> None:
+    """Only the measured signature gets the warning; an unfocused window is another cause."""
+    from e2e.sim.wine import PressResult
+
+    runner = engine.ScenarioRunner.__new__(engine.ScenarioRunner)
+    runner.log = lambda message: None
+
+    class _Driver:
+        name = "native"
+        supports_events = True
+
+        def press_measured(self, button, count, *, timeout_s, require, retries):
+            return PressResult(
+                button=button.value,
+                mechanism="keyboard",
+                detail="keysym Return",
+                screen_delta=0,
+                attempts=("attempt 1: keyboard (keysym Return); effect=none",),
+            )
+
+        def events(self):
+            return (LOADING, MENU)
+
+        def window_is_focused(self):
+            return False
+
+    class _Ctx:
+        pass
+
+    context = _Ctx()
+    context.driver = _Driver()
+    context.dry_run = False
+    context.trace = None
+
+    with pytest.raises(engine.AssertionFailure) as error:
+        runner._do_press(_focus_step(button="ENTER", expect="input"), context)
+
+    assert "#461" not in str(error.value)
+
+
 # ---------------------------------------------------------------------------
 # a press waits for the view to take input, not just to exist
 # ---------------------------------------------------------------------------

@@ -338,6 +338,18 @@ with the observed and expected versions instead of skipping. `run --profile dev`
 asserts the profile rather than selecting it, and fails with the served runtime
 version and the start command when the stack is the other one.
 
+**Start a full campaign from a restarted runner.** The native driver's X session
+degrades over a long life: after about twenty menu-heavy runs in one four-hour
+session, the first press of four *smoke* scenarios produced no app event and no
+pixel change while the app was on a normal sitemap view and the simulator window
+was focused, with no menu involved; `docker restart
+openhab-garmin-e2e-runner-1` restored delivery and the same four passed 4/4.
+Restart the runner before `run --all`, and if a smoke press scenario fails with
+that signature, treat the campaign's other failures as unproven: restart and
+re-run. The failure message names the signature itself (#461); the mechanism is
+described in
+[simulator-driver.md](docs/simulator-driver.md#input-after-the-simulators-own-menu).
+
 **Rebuild the runner image after changing `runner/entrypoint.sh` or
 `runner/Dockerfile`.** The entrypoint is baked into the image while the harness
 is bind-mounted from the checkout, so editing either file without a rebuild

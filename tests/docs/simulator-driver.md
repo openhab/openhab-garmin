@@ -287,7 +287,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `start` | implemented; on Wine 9.0 the app is pushed | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. A Wine 6.0.x base maps the window but never pushes the app; see "Driver status: Wine 9.0 and the measured 22.04 limit". |
 | `wait_ready` | implemented; fails fast on a Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
 | `launch` | implemented, retries until the app responds | Page down, then select, with `windowfocus` before every key, an unmapped primer key after a focus change (native), a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Native sends **one** page-down (`launch_downs = 1`); Wine sends two because it does not prime and its window drops the first key. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. When the app's newest `E2E:VIEW` is a **system view** (`ActionMenu`, `SystemSyncView`) the failure also says so: those screens report no `E2E:INPUT`, so the press is delivered but cannot produce the event the step wanted, and #458 was misread as a lost key for exactly that reason. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. When the app's newest `E2E:VIEW` is a **system view** (`ActionMenu`, `SystemSyncView`) the failure also says so: those screens report no `E2E:INPUT`, so the press is delivered but cannot produce the event the step wanted, and #458 was misread as a lost key for exactly that reason. A failure with no app event, `screen=0px`, a normal sitemap view and X focus on the simulator also names the degraded long-session condition (#461) and sends the reader to a restart, because that signature is a false failure. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
@@ -2414,15 +2414,22 @@ with **no menu involved**. `docker restart openhab-garmin-e2e-runner-1` restored
 delivery, and the same four smoke scenarios then passed **4/4** on the fresh
 session. That is the original "cumulative" observation, and it is not the menu
 key: it follows the session rather than the scenario, and the menu-leak guard
-cannot see it. The cause is still unexplained; the candidates are a keyboard
-state left in the X server by an interrupted key sequence, or a grab held by a
-window the driver's viewable-window check does not name.
+cannot see it. The cause is still unexplained and tracked in #461; the candidates
+are a keyboard state left in the X server by an interrupted key sequence, or a
+grab held by a window the driver's viewable-window check does not name.
+
+A press failure with that signature - no app event, `screen=0px`, the newest view
+a normal sitemap view, and the driver reporting that X has the simulator focused -
+now says so and points at #461, so the campaign summary cannot read as four app
+regressions. It stays a **failure**: a retry would hide the session state.
 
 **Operational rule (scoped).** A restart between *every* menu-heavy scenario is
-not needed. For a long session - a `run --all` campaign, or a day of repeated
-runs - restart `openhab-garmin-e2e-runner-1` first. If unrelated presses start
-failing after many runs, restart and re-run the four `smoke/*` press scenarios
-before investigating the app; a fresh session is the discriminator.
+not needed. Start a long session - a `run --all` campaign, or a day of repeated
+runs - from a freshly restarted `openhab-garmin-e2e-runner-1`. If unrelated
+presses start failing after many runs, restart and re-run the four `smoke/*`
+press scenarios before investigating the app; a fresh session is the
+discriminator. The campaign procedure records the same rule
+(tests/docs/scenarios.md, "Start a full campaign from a restarted runner").
 
 To keep the menu side honest, `_drive_menu` **refuses** an action that reaches
 the app: it counts `INPUT`/`SELECT` from the moment the action starts and fails

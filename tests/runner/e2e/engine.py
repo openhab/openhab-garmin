@@ -680,6 +680,7 @@ class ScenarioRunner:
                 "INPUT/SELECT/COMMAND/FOCUS event proves the app handled it.\n"
                 + state
                 + self._system_view_note(context)
+                + self._session_degradation_note(context, result)
                 + self._input_diagnostics(context)
             )
         if expect == "effect" and not result.effect:
@@ -690,6 +691,7 @@ class ScenarioRunner:
                 "reported no event, so the press cannot be shown to have reached "
                 "the app.\n" + state
                 + self._system_view_note(context)
+                + self._session_degradation_note(context, result)
                 + self._input_diagnostics(context)
             )
         if expect == "none" and result.effect:
@@ -756,6 +758,49 @@ class ScenarioRunner:
             "what put the app on that screen before calling this a lost key - "
             "a simulator menu key that also maps to a device button does exactly "
             "this (#458)."
+        )
+
+    def _session_degradation_note(self, context: "_Context", result) -> str:  # noqa: ANN001
+        """Warn when the failure matches a degraded runner session.
+
+        Measured at #461: after about twenty menu-heavy runs in one four-hour
+        session, the first press of four smoke scenarios produced no app event
+        and no pixel change while the app sat on a normal sitemap view and the
+        simulator window held the X focus - with no menu involved - and a
+        container restart restored delivery. That signature is a false failure,
+        not an app regression, so it is named in the message.
+
+        It stays a failure: a retry would hide the session state and could
+        report a pass on a runner that is still broken. The three conditions are
+        the ones measured - no app event, no pixel change, a normal app view -
+        plus the driver's own belief that X was routing keys to the simulator.
+        """
+        if getattr(result, "strong", False) or getattr(result, "screen_delta", None) != 0:
+            return ""
+        try:
+            events = parse_lines(list(context.driver.events()))
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return ""
+        last_view = next(
+            (event for event in reversed(events) if event.event == "VIEW"), None
+        )
+        if last_view is None or last_view.get("view") in SYSTEM_VIEWS:
+            return ""
+        focused = getattr(context.driver, "window_is_focused", None)
+        if not callable(focused):
+            return ""
+        try:
+            if not focused():
+                return ""
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return ""
+        return (
+            "\n  no app event, screen=0px, a normal app view and the simulator "
+            "window focused is also the signature of the runner session's input "
+            "degrading over a long run: the X session stops delivering keys with "
+            "no menu involved, and a container restart restores it. Restart "
+            "openhab-garmin-e2e-runner-1 and re-run this scenario before treating "
+            "it as an app defect (#461)."
         )
 
     def _do_tap(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
