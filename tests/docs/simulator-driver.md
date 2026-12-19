@@ -2426,7 +2426,7 @@ a normal sitemap view, and the driver reporting that X has the simulator focused
 now says so and points at #461, so the campaign summary cannot read as four app
 regressions. It stays a **failure**: a retry would hide the session state.
 
-**Operational rule (scoped).** A restart between *every* menu-heavy scenario is
+**Operational rule (scoped).** A restart between _every_ menu-heavy scenario is
 not needed. Start a long session - a `run --all` campaign, or a day of repeated
 runs - from a freshly restarted `openhab-garmin-e2e-runner-1`. If unrelated
 presses start failing after many runs, restart and re-run the four `smoke/*`

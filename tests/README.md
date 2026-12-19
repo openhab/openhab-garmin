@@ -340,7 +340,7 @@ version and the start command when the stack is the other one.
 
 **Start a full campaign from a restarted runner.** The native driver's X session
 degrades over a long life: after about twenty menu-heavy runs in one four-hour
-session, the first press of four *smoke* scenarios produced no app event and no
+session, the first press of four _smoke_ scenarios produced no app event and no
 pixel change while the app was on a normal sitemap view and the simulator window
 was focused, with no menu involved; `docker restart
 openhab-garmin-e2e-runner-1` restored delivery and the same four passed 4/4.
