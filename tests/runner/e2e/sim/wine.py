@@ -2415,6 +2415,18 @@ class WineSimulatorDriver(SimulatorDriver):
         value = (completed.stdout or "").strip()
         return value or None
 
+    def window_is_focused(self) -> bool:
+        """True when X's input focus is the simulator window.
+
+        Used by the press-failure diagnostic: "the key never arrived" is only
+        plausible when X was routing keys to this window at the time. A driver
+        that cannot tell contributes nothing to that message.
+        """
+        window = self._window
+        if not window:
+            return False
+        return self._window_focus() == str(window)
+
     def _launch_step(
         self,
         button: Button,

@@ -66,10 +66,10 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..sdk import require_native_simulator
-from ..trace import parse_lines
+from ..trace import parse_line, parse_lines
 from .base import Button, CONNECTION_TRACE_MODES, DriverError
 from .menubar import MENU_BAR_HEIGHT, describe_runs, ink_runs, settings_point
 from .menus import (
@@ -166,6 +166,15 @@ MENU_OPEN_TIMEOUT_S = 3.0
 #: transition scenario), which is why the click variant exists: a person opens
 #: this menu with the pointer, and clicks demonstrably reach this window.
 MENU_OPEN_VARIANTS: Tuple[str, ...] = ("tap", "hold", "click")
+
+#: App events a driven menu must never produce. Both are emitted only from the
+#: input delegate, so either one proves a key reached the app as a real device
+#: press while the menu was being driven. Measured at #458: with `Return` as the
+#: activation key (it is the device's SELECT) the app received INPUT/SELECT
+#: during each action, acted on a press the scenario never sent, and the press
+#: after the menu was then reported as lost because the app was sitting on the
+#: system sync screen its own spurious command had opened.
+MENU_LEAK_EVENTS: Tuple[str, ...] = ("INPUT", "SELECT")
 
 #: Pin the menu-bar click point in window coordinates (``x,y``) instead of
 #: computing it from the capture. Emergency escape hatch for a build whose menu
@@ -1836,7 +1845,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         recreated with a new id every run - cannot be mistaken for a menu either
         way: measured at `7078b94`, the exit guard named the permanent windows
         because the baseline it used had already been filtered.
+
+        The action also measures what the app received while it was driven. The
+        simulator maps X keys to device buttons as well as to GTK, so a key that
+        is spent on the menu bar can still arrive as a real press; that is
+        measured at #458 and refused below rather than left to look like a lost
+        key in a later step.
         """
+        started = time.monotonic()
         keys = menu_key_plan(selection)
         mnemonic, arrows = keys[0], keys[1:]
         entry, baseline = self._ensure_clean_menu_state(
@@ -1847,13 +1863,55 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         for keysym in arrows:
             self._send_menu_key(window, keysym)
         closed = self._close_menu_windows(window, baseline)
+        leaked = self._menu_app_input(started)
+        if leaked:
+            shown = ", ".join(f"{name} x{count}" for name, count in leaked.items())
+            raise DriverError(
+                f"the menu action {selection.describe()} reached the app as "
+                f"device input: {shown}.\n"
+                "The simulator maps keys to device buttons as well as to GTK, so "
+                "an activation or dismissal key the device maps is delivered to "
+                "the app while the menu is driven; the app then acts on a press "
+                "the scenario never sent, and a later press failure looks like a "
+                "lost key when it is really the app sitting on another screen "
+                "(#458: `Return` is SELECT and drove the app onto its system "
+                "sync screen).\n"
+                f"The plan is {' '.join(keys)}; its activation key must be one "
+                "the device does not map - `KP_Enter`, per sim/menus.py."
+            )
         detail = (
             f"{selection.describe()} <- {' '.join(keys)}; {entry}; opened by "
             f"{opened_by} after {attempts} attempt(s), popup window(s) "
-            f"{popups or 'none'}; {closed}"
+            f"{popups or 'none'}; {closed}; no app input during the action"
         )
         self._record(f"connection menu: {detail}")
         return detail
+
+    def _menu_app_input(self, started: float) -> Dict[str, int]:
+        """``INPUT``/``SELECT`` the app emitted at or after ``started``.
+
+        The simulator maps X keys onto device buttons as well as onto GTK, so a
+        key spent on the menu bar is not automatically spent: at #458 the
+        activation key `Return` (which is this build's SELECT) was delivered to
+        the app during every menu action, the app ran the focused control, and
+        the resulting failed Wi-Fi command left it on the system sync screen. The
+        scenario's next press then landed on a screen that reports no
+        ``E2E:INPUT``, and the failure read as "the key never arrived".
+
+        `INPUT` and `SELECT` are emitted only by the input delegate and the
+        command path, never by polling or a repaint, so counting them attributes
+        the leak to the action that caused it. Attribution is by receipt time
+        from the same buffer the press measurement uses.
+        """
+        delivered: dict = {}
+        for received_at, line in self.timed_events():
+            if received_at < started:
+                continue
+            event = parse_line(line, received_at=received_at)
+            if event is None or event.event not in MENU_LEAK_EVENTS:
+                continue
+            delivered[event.event] = delivered.get(event.event, 0) + 1
+        return delivered
 
     def _open_menu(
         self, window: str, baseline: Sequence[int], mnemonic: str

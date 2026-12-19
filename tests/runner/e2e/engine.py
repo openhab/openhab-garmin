@@ -54,6 +54,14 @@ Log = Callable[[str], None]
 FOCUS_GATE_TIMEOUT_S = 10.0
 FOCUS_GATE_INTERVAL_S = 0.1
 
+#: Views the platform draws outside the app's own ``ViewStack``. They report
+#: ``E2E:VIEW`` but no ``E2E:FOCUS``, and a press on one produces no
+#: ``E2E:INPUT``, so they must be named explicitly in a press failure: measured
+#: at #458, the app was showing ``sync/SystemSyncView`` when its post-menu press
+#: "produced no input", and the failure was read for two sessions as a key that
+#: never reached the simulator.
+SYSTEM_VIEWS: Tuple[str, ...] = ("ActionMenu", "SystemSyncView")
+
 
 @dataclass
 class _Context:
@@ -598,7 +606,7 @@ class ScenarioRunner:
                         "which has no menu to focus; pressing without a focus gate"
                     )
                     return None
-                if view.get("view") in ("ActionMenu", "SystemSyncView"):
+                if view.get("view") in SYSTEM_VIEWS:
                     self.log(
                         f"press {button.value}: the current view is the system "
                         f"{view.get('view')}, which is outside the ViewStack and "
@@ -671,6 +679,8 @@ class ScenarioRunner:
                 "being built looked like a successful press. Only an "
                 "INPUT/SELECT/COMMAND/FOCUS event proves the app handled it.\n"
                 + state
+                + self._system_view_note(context)
+                + self._session_degradation_note(context, result)
                 + self._input_diagnostics(context)
             )
         if expect == "effect" and not result.effect:
@@ -680,6 +690,8 @@ class ScenarioRunner:
                 "  Nothing on screen changed from a settled baseline and the app "
                 "reported no event, so the press cannot be shown to have reached "
                 "the app.\n" + state
+                + self._system_view_note(context)
+                + self._session_degradation_note(context, result)
                 + self._input_diagnostics(context)
             )
         if expect == "none" and result.effect:
@@ -709,6 +721,87 @@ class ScenarioRunner:
         except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
             return "  input: diagnostics unavailable"
         return f"\n{text}" if text else ""
+
+    def _system_view_note(self, context: "_Context") -> str:
+        """Name a system view the press landed on, and what it implies.
+
+        A press that produces no app event has two causes that look identical in
+        the trace: the key never arrived, or it was delivered to a screen outside
+        the app's ``ViewStack`` (the action menu, or the system sync screen),
+        which reports no ``E2E:INPUT`` by design. The app's newest ``E2E:VIEW``
+        tells them apart, so it is printed with the consequence.
+
+        Measured at #458: with the simulator menu's ``Return`` as its activation
+        key - ``Return`` is also this build's SELECT - the app had already run
+        the focused control during the menu action and was showing
+        ``sync/SystemSyncView`` when the scenario pressed ENTER. The press was
+        delivered and dismissed the screen; the missing ``INPUT`` then sent two
+        sessions looking for a lost key that was never lost.
+
+        The answer needs the app's own event stream, so a driver that cannot
+        report events contributes nothing.
+        """
+        try:
+            events = parse_lines(list(context.driver.events()))
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return ""
+        last_view = next(
+            (event for event in reversed(events) if event.event == "VIEW"), None
+        )
+        if last_view is None or last_view.get("view") not in SYSTEM_VIEWS:
+            return ""
+        return (
+            f"\n  the newest app VIEW is "
+            f"{last_view.get('category')}/{last_view.get('view')}, a system view "
+            "outside the app's ViewStack: it reports no E2E:INPUT, so a press "
+            "there produces no app event even when the key is delivered. Read "
+            "what put the app on that screen before calling this a lost key - "
+            "a simulator menu key that also maps to a device button does exactly "
+            "this (#458)."
+        )
+
+    def _session_degradation_note(self, context: "_Context", result) -> str:  # noqa: ANN001
+        """Warn when the failure matches a degraded runner session.
+
+        Measured at #461: after about twenty menu-heavy runs in one four-hour
+        session, the first press of four smoke scenarios produced no app event
+        and no pixel change while the app sat on a normal sitemap view and the
+        simulator window held the X focus - with no menu involved - and a
+        container restart restored delivery. That signature is a false failure,
+        not an app regression, so it is named in the message.
+
+        It stays a failure: a retry would hide the session state and could
+        report a pass on a runner that is still broken. The three conditions are
+        the ones measured - no app event, no pixel change, a normal app view -
+        plus the driver's own belief that X was routing keys to the simulator.
+        """
+        if getattr(result, "strong", False) or getattr(result, "screen_delta", None) != 0:
+            return ""
+        try:
+            events = parse_lines(list(context.driver.events()))
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return ""
+        last_view = next(
+            (event for event in reversed(events) if event.event == "VIEW"), None
+        )
+        if last_view is None or last_view.get("view") in SYSTEM_VIEWS:
+            return ""
+        focused = getattr(context.driver, "window_is_focused", None)
+        if not callable(focused):
+            return ""
+        try:
+            if not focused():
+                return ""
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the failure
+            return ""
+        return (
+            "\n  no app event, screen=0px, a normal app view and the simulator "
+            "window focused is also the signature of the runner session's input "
+            "degrading over a long run: the X session stops delivering keys with "
+            "no menu involved, and a container restart restores it. Restart "
+            "openhab-garmin-e2e-runner-1 and re-run this scenario before treating "
+            "it as an app defect (#461)."
+        )
 
     def _do_tap(self, step: Step, context: _Context) -> Tuple[str, str, List[str]]:
         count = step.get("count", 1)

@@ -287,7 +287,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `start` | implemented; on Wine 9.0 the app is pushed | Display check, simulator-window wait, deletion of the persisted property store (**before the simulator starts**), `simulator.ini` and the `monkeydo` launch. The device name is expected to appear only after the launch. A Wine 6.0.x base maps the window but never pushes the app; see "Driver status: Wine 9.0 and the measured 22.04 limit". |
 | `wait_ready` | implemented; fails fast on a Wine 6.0.x push failure | First view **and** the reported language, both from the trace stream. When the first view is the glance it runs the measured launch sequence and requires a non-glance view. A dead app fails with an actionable message (`no console output at all` = launch/packaging or the measured Wine 6.0.x failure, `output but no E2E: line` = wrong build). Readiness does not prove the view takes input: a press first waits for that view's `E2E:FOCUS`, because `E2E:VIEW` only says the view was constructed, not painted or interactive; an error view, which has no menu, is exempt. |
 | `launch` | implemented, retries until the app responds | Page down, then select, with `windowfocus` before every key, an unmapped primer key after a focus change (native), a 50 s dwell and a stable screen, then a retry loop (`LAUNCH_RESPONSE_WAIT_S` 4 s, every `LAUNCH_RETRY_INTERVAL_S` 10 s, up to `LAUNCH_RETRY_BUDGET_S` 180 s) cycling delivery variants. Wine cycles click, key tap, keydown/keyup and mouse hold; native cycles the two keyboard variants only, because a held MENU from the mouse variant opens a menu over the glance (see "The launch uses the keyboard only"). Native sends **one** page-down (`launch_downs = 1`); Wine sends two because it does not prime and its window drops the first key. Each retry logs its index, elapsed time, variant, the focus before/after every key, the exact argv and the resulting view/connection. |
-| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
+| `press` | implemented, input delivered | Path per button, recorded: `E2E_WINE_KEY_<BUTTON>`/`--key` first, then a proven keysym, then the declared hit area (mouse, **pointer verified** before the click). The proven set is per driver: Wine has `Up`/`Down`, native adds `Return` and `Escape`, because on this build keys are delivered and synthetic device clicks are not (see "Keys are delivered"). `mechanism` can force `"mouse"` or `"keyboard"` for the launch retries; the window is focused before every key. A failed measured press records the X state for each attempt (`xwininfo -root -tree`, `getwindowfocus`, its geometry, `_NET_ACTIVE_WINDOW`, the pointer, and the driver's content-child/canvas belief) in the failure message and in `logs/press-x-state.txt`, so the window X routed the key to is visible rather than inferred. When the app's newest `E2E:VIEW` is a **system view** (`ActionMenu`, `SystemSyncView`) the failure also says so: those screens report no `E2E:INPUT`, so the press is delivered but cannot produce the event the step wanted, and #458 was misread as a lost key for exactly that reason. A failure with no app event, `screen=0px`, a normal sitemap view and X focus on the simulator also names the degraded long-session condition (#461) and sends the reader to a restart, because that signature is a false failure. `E2E_NATIVE_FOCUS_CLICK=1` adds an opt-in experiment: one button-1 click at the canvas centre before a retry, whose own app events are recorded; `contract-test`'s `canvas-click-focus-only` case is the proof that the click does not select. |
 | `tap` | implemented, pointer verified | The window is focused and the pointer is verified to be over the simulator window before the click (see above). The screen rectangle comes from the device definition's `display.location` (`simulator.json`), with `E2E_WINE_SCREEN_RECT` as the override; a centred fit is only the last resort for an SDK without `simulator.json`. |
 | `screenshot` | implemented | Captures the simulator window. Fails when the capture is not a usable PNG instead of returning a blank image. |
 | `events` | implemented | `monkeydo` stdout/stderr with receipt timestamps; `stdbuf` disables its block buffering when available. |
@@ -295,7 +295,7 @@ capability (see "What the native driver does"). Rows that differ are marked.
 | `restart_in_mode` | implemented (wine and native), start-up only | Relaunches the app with another `simulator.ini` (`BleState`/`WifiState`, `nightMode`) and waits until it is ready. Proves start-up mode; never claims a mid-run transition. |
 | `clear_app_data` / `relaunch_app` | implemented | Deletes the sitemap cache (`APPS/DATA`, `APPS/TEMP`) before every launch — never `GARMIN/Settings` or `LOGS` — and can relaunch with a cleared cache. The persisted property store is deleted separately by `clear_persisted_store()`, before the simulator process starts and never on a relaunch (see "The store is deleted before the simulator starts"). |
 | `probe_menus` | implemented (wine and native), evidence only | Clicks along the menu bar row, reports every candidate point with its screen delta and any new X window, and screenshots each step. Asserts nothing; `simulator-probe` runs it. On native the popups are X windows, so a hit is conclusive rather than an in-window guess. |
-| `set_connection_mode` | implemented (native) | Sends the measured menu key plan (mnemonic, arrows, `KP_Enter`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it (or, for the `wifi-unavailable` preparation state, that no new `CONNECTION` line appears), and `wine` raises because it cannot script the in-window menu. The plan ends in `KP_Enter`, not `Return`: at `2ad8b9b` the menu's `Return` also reached the app as a device SELECT and fired the focused control while the menu item was chosen, while `KP_Enter` activates the GTK item and the measured input table records no device action for it. See "A menu action is only sent into a menu that is open". |
+| `set_connection_mode` | implemented (native) | Sends the measured menu key plan (mnemonic, arrows, `KP_Enter`) and returns the evidence; the engine requires a new `E2E:CONNECTION;mode=...` after it (or, for the `wifi-unavailable` preparation state, that no new `CONNECTION` line appears), and `wine` raises because it cannot script the in-window menu. The plan ends in `KP_Enter`, not `Return`: at `2ad8b9b` the menu's `Return` also reached the app as a device SELECT and fired the focused control while the menu item was chosen, while `KP_Enter` activates the GTK item and the measured input table records no device action for it. Every action also counts `INPUT`/`SELECT` from its start and **fails** if the app received one ("reached the app as device input"), so a future plan key that the device maps cannot quietly press the watch; a clean action records `no app input during the action`. See "A menu action is only sent into a menu that is open". |
 | mode (`ble`/`wifi`/`offline`) | start-up on both; mid-run on native | The startup keys are written and reported, and `restart_in_mode()` relaunches into another mode and says it proves start-up mode. A **mid-run transition** is `set_connection_mode()` on `native` only; under `wine` a scenario that needs one is skipped with that reason. |
 | night mode | partial, start-up only | `nightMode` is an ini key: `E2E_WINE_NIGHT_MODE=1` (or a restart with `--night`) starts in night mode. The night theme changing mid-run is a menu action and stays waived. |
 | language (`eng`/`deu`/...) | implemented, per code | Every code, **including `eng`**, writes the **numeric** index from `tests/config/simulator-languages.json`; `eng` is not special-cased to "remove the key" because the simulator's own default is not English on every device (edge540 starts in French, measured at #446). The reported `E2E:LANGUAGE` must match or the run fails. A code with no measured index raises in `start()` and is reported blocked; `python -m e2e language-scan --write` measures it. |
@@ -975,8 +975,11 @@ The coverage consequence is recorded in `tests/config/scope.yaml`:
 `communication.transitions.to-ble` (Wi-Fi → BLE and offline → BLE) are covered
 by the four `connection-*` scenarios, and those scenarios are the only claim.
 `communication.transitions.wifi-to-offline` is waived: its scenario was removed
-after 0/5 on a fresh runner session, and the app-side finding with the removed
-YAML is in #458. `communication.transition-indicators` stays waived: the
+after 0/5, which #458 traced to the period's `Return` menu key also being SELECT
+(the menu pressed the watch and left the app on its system sync screen); the
+post-menu press is delivered with `KP_Enter`, but the transition's `OFFLINE` is
+still only 2/4-2/5 because a `BACK` after the failed sync has ended does not call
+`onStopSync`. The measurements and the YAML are in #458. `communication.transition-indicators` stays waived: the
 rendered indicator and the settings-menu value have no trace field, so the
 scenarios capture them and list the review in `manual_checks`.
 `sitemap.theme` stays waived (night mode is still start-up only), and
@@ -2346,7 +2349,7 @@ guard either way.
 Measured on the VM at `2b91ae0`: after the connection menu had been used, a press
 placed at the declared hit area (pointer verified, `settled=True`) produced **no
 pixel change and no app event**, twice, while the same press worked before the
-menu. That symptom has two causes, and the driver must not guess between them:
+menu. That symptom has three causes, and the driver must not guess between them:
 
 1. **A menu window above the click point.** The button event goes to the popup
    instead of the simulator. Every window that appeared during the menu action is
@@ -2367,31 +2370,79 @@ menu. That symptom has two causes, and the driver must not guess between them:
    press that produced no app event, and the failure now appends the driver's
    `input_diagnostics()` — every viewable window besides the simulator plus the
    focused window — so the two causes are distinguishable from that one message.
+1. **The press arrived on a system screen.** `ActionMenu` and `SystemSyncView`
+   are drawn outside the app's `ViewStack` and report no `E2E:INPUT`, so a
+   delivered press there produces exactly the same "no app event" as a lost key.
+   The press failure therefore prints the app's newest `E2E:VIEW` when it is one
+   of those. Measured at #458, this was the whole answer: see "A menu key is also
+   a device key" below.
 
 Focus is re-established after the menu, and a mismatch is recorded rather than
 failed, because `press()` re-focuses the window immediately before every key or
 click; failing on a transient mismatch would only add false negatives.
 
-**The X session's input state degrades with cumulative menu actions.** On
-2026-12-18 at `0f84a51` a freshly restarted container ran the three transition
-scenarios five times each: `connection-wifi-ble` 5/5,
-`connection-offline-ble` 4/5 and `connection-wifi-offline-command` 0/5. Every
-command failure was its first press after a connection menu:
-`no input from 2 presses`, `mechanism=keyboard`, `screen=0px`, no app event,
-with the app painted and focused (the failure capture was pixel-identical to the
-Wi-Fi homepage, `compare -metric AE` = 0). The command scenario passed only as
-the first menu-heavy run after a restart; after two other menu-heavy scenarios
-in the same session it failed, and `docker restart
-openhab-garmin-e2e-runner-1` restored the next first run. The trigger is
-cumulative menu actions in one Xvfb/GTK session, not container uptime. The press
-step fails rather than passing falsely, and a menu-heavy campaign needs a runner
-restart between sessions or a fix to the simulator's post-menu input state.
+**A menu key is also a device key.** The simulator maps X keys to device buttons
+as well as to GTK, so the plan's keys are not private to the menu. Measured on
+2026-12-19 at `2cacfed` with the pre-#457 plan, whose activation key was
+`Return` (this build's SELECT): `extended/connection-wifi-offline-command` failed
+5/5 on a freshly restarted container, and the app's own trace showed why.
+Every menu action delivered `E2E:INPUT;button=select` and
+`E2E:SELECT;kind=Switch;result=command` while the menu was being driven, so the
+app ran its focused control (twice per `connection` step). The command sent in
+the `wifi-unavailable` preparation state failed
+(`E2E:COMMAND;result=error;code=-104`) and left the app on
+`E2E:VIEW;category=sync;view=SystemSyncView`. The scenario's next ENTER was then
+delivered to that system screen, which reports no `E2E:INPUT`, and the step
+failed with "the app reported no input from 2 presses", `screen=0px`, while the
+app was painted and focused. **The key was never lost.** The failure capture
+differs from the Wi-Fi homepage by 10,838 px - it is the sync screen - and the
+app's newest `VIEW`, not its newest `FOCUS`, is the field that says so.
 
-**Operational rule.** Until #458 is fixed, restart
-`openhab-garmin-e2e-runner-1` between menu-heavy scenarios or campaigns, and
-never read a post-menu press failure as an app defect: the app is painted and
-focused, the key does not reach it, and the same scenario passes as the first
-menu-heavy run after a restart.
+`KP_Enter` is not mapped to a device button (#457), and with it the post-menu
+press is delivered: **17 of 17** `expect: input` presses after a driven menu
+passed - six `extended/probe-post-menu-press` runs and eleven
+`connection-wifi-offline-command` runs, all in **one** X session with no container
+restart. So the "cumulative menu actions" reading did not explain that
+scenario's failures; the leak did.
+
+**A long-lived X session still degrades, and that is a second, separate
+condition.** On 2026-12-19, after about twenty menu-heavy runs in one four-hour
+session, the first press of the **smoke** scenarios stopped producing app events:
+`no input from 2 presses`, `screen=0px`, the app on `HomepageMenu` and focused on
+the simulator. Four of the first five scenarios of a `run --all` failed that way
+with **no menu involved**. `docker restart openhab-garmin-e2e-runner-1` restored
+delivery, and the same four smoke scenarios then passed **4/4** on the fresh
+session. That is the original "cumulative" observation, and it is not the menu
+key: it follows the session rather than the scenario, and the menu-leak guard
+cannot see it. The cause is still unexplained and tracked in #461; the candidates
+are a keyboard state left in the X server by an interrupted key sequence, or a
+grab held by a window the driver's viewable-window check does not name. A full
+`run --all` on a freshly restarted session completed 89 runs (~16 menu actions)
+without it, so the better correlate is the volume of menu actions (Alt chords and
+menu-bar clicks), not the scenario count or wall-clock alone.
+
+A press failure with that signature - no app event, `screen=0px`, the newest view
+a normal sitemap view, and the driver reporting that X has the simulator focused -
+now says so and points at #461, so the campaign summary cannot read as four app
+regressions. It stays a **failure**: a retry would hide the session state.
+
+**Operational rule (scoped).** A restart between _every_ menu-heavy scenario is
+not needed. Start a long session - a `run --all` campaign, or a day of repeated
+runs - from a freshly restarted `openhab-garmin-e2e-runner-1`. If unrelated
+presses start failing after many runs, restart and re-run the four `smoke/*`
+press scenarios before investigating the app; a fresh session is the
+discriminator. The campaign procedure records the same rule
+(tests/docs/scenarios.md, "Start a full campaign from a restarted runner").
+
+To keep the menu side honest, `_drive_menu` **refuses** an action that reaches
+the app: it counts `INPUT`/`SELECT` from the moment the action starts and fails
+with "the menu action ... reached the app as device input" plus the plan that was
+sent. Re-patched to `Return` on the VM, the command scenario now fails at the
+connection step itself (`INPUT x1, SELECT x1`) instead of later at a press, and
+the `KP_Enter` plan records `no app input during the action` on every action. A
+press failure also names a system view when the app's newest `VIEW` is one,
+because that is the difference between "the key never arrived" and "the key
+arrived somewhere else".
 
 On this build a plain XTEST **key tap** is not delivered to the window at all —
 only a held `keydown`/`keyup` reaches the app — so `native` sets
@@ -2656,10 +2707,11 @@ gate before `native` replaces `wine`, in this order:
 1. `extended/connection-wifi-offline-command`: the command must fail with
    `COMMAND;result=error;code=-104`, and the app must print `mode=OFFLINE` only
    after the system sync screen is dismissed (see "Wi-Fi to offline: the failed
-   command path and its pre-transition blocker"). **Removed:** the scenario was
-   deleted after 0/5 on a fresh runner session because its first press after the
-   menu is lost once two other menu-heavy scenarios have run; the app-side path
-   and the removed YAML are recorded in #458.
+   command path and its pre-transition blocker"). **Not in the tree:** it was
+   removed at 0/5, which the menu-key leak in #458 explains, but restoring it
+   after that fix still passed only 2/5 because the app's `OFFLINE` depends on a
+   user cancel that only counts while the failed sync is still active (measured
+   below). The app-side path and the YAML are recorded in #458.
 
 `python -m e2e run --all --dry-run` covers the wiring of all five without a
 simulator; it reports the switch as skipped, never passed.
@@ -2712,38 +2764,37 @@ dependency.
 | BLE → offline | **proven** | `connection-ble-offline`: new `E2E:CONNECTION;mode=OFFLINE`, menu popups observed |
 | Wi-Fi → BLE | **proven** | `connection-wifi-ble`: new `mode=BLE`, resumed request and `HomepageMenu` |
 | offline → BLE | **proven** | `connection-offline-ble`: new `mode=BLE`, resumed request and `HomepageMenu` replacing `S:OFFLINE` |
-| Wi-Fi → offline | **observed; scenario removed after 0/5; waived** | `COMMAND;result=error;code=-104`, sync screen still up, `BACK` dismisses it, then `mode=OFFLINE`; the post-menu press is lost after two other menu-heavy runs (see below and #458) |
+| Wi-Fi → offline | **observed; scenario not restored; waived** | `COMMAND;result=error;code=-104`, sync screen up, `BACK` dismisses it, then `mode=OFFLINE`; not deterministic because a `BACK` that arrives after the sync has ended does not call `onStopSync` (2/4 and 2/5 measured). The post-menu press itself is delivered with `KP_Enter` (#458) |
 
 The non-determinism above is still true of a **bare** switch, which is why no
 scenario asserts one; `communication.transitions.wifi-to-offline` is the command
 path only.
 
-Measured on a freshly restarted runner container (2026-12-18, final code):
-`connection-wifi-ble` 5/5, `connection-offline-ble` 4/5 and
-`connection-wifi-offline-command` 0/5. The one `connection-offline-ble` failure
-was the documented menu-open flake
-(`the simulator's menu did not open after 3 attempt(s), so no arrow was sent`).
-The command scenario was **removed** after the 0/5 run; the app-side path and the
-removed YAML are in #458.
+Measured on 2026-12-19 at `2cacfed`, with the menu-key leak of #458 fixed
+(`KP_Enter`) and the restored YAML run from a freshly restarted runner
+container: the post-menu press is delivered every time (**17/17** across every
+run that reached it), and the transition itself passed **2/4**. Every failure was
+the `CONNECTION;mode=OFFLINE` wait after the `-104`; in a re-used X session the
+same YAML passed 2/5. At each failure the app was back on the Wi-Fi homepage (the
+capture matched the homepage within a clock tick) and printed no `CONNECTION`
+line for the full 120 s.
 
-The command failures are all the same pre-transition condition: the first press
-after the simulator's connection menu produced `no input from 2 presses`,
-`mechanism=keyboard`, `screen=0px` and no app event, while the app was painted
-and focused (the failure capture was pixel-identical to the Wi-Fi homepage,
-`compare -metric AE` = 0). Over the earlier repeated runs it passed 4/7, and
-every pass was the **first menu-heavy run after a container restart**. Once two
-other menu-heavy scenarios had run in the same X session, every command run lost
-that press. `docker restart openhab-garmin-e2e-runner-1` restored delivery for
-the next first run. The condition is therefore cumulative menu actions in one
-Xvfb/GTK session, not wall-clock container uptime, and it is a harness/simulator
-input-state blocker, not an app failure. A reordered variant that sent the
-command before the Wi-Fi removal failed at the same post-menu press, so the
-command's position in the sequence does not avoid it.
+That is the app's own dependency, not an input failure: `onStopSync()` is the only
+thing that sets `_wifiCheckRequest`, and it did not run. The simulator calls it
+only when the user cancels an **active** sync; `notifySyncComplete(error)` does
+not call it, and at each failure the sync screen had cleared by itself without
+the callback ever firing, so the `BACK` neither dismissed nor cancelled anything.
+Variants that pressed `BACK` as soon as the sync screen appeared (1/4) and that
+waited for the sync view before the `-104` (1/3, stopped early) were no better, so
+the order of the two waits is not the cause, and no driver retry can make the
+cancel land inside a window the platform closes.
 
-`communication.transitions.wifi-to-offline` is **waived with these numbers**
-rather than claimed green. The scenario was removed following the repository's
-precedent for the bare Wi-Fi -> offline case; the app-side finding and the YAML
-are preserved in #458.
+`communication.transitions.wifi-to-offline` therefore stays **waived** with these
+numbers. What #458 corrected is the reason: the post-menu press is not lost. The
+app was either on the system sync screen its own spurious command had opened (the
+old `Return` menu key) or the sync had ended without the cancel that requests the
+check. Making the sync last longer would change the failure code away from
+`-104`, and the app is out of scope for a harness change.
 
 Two related facts, so they are not re-derived:
 
