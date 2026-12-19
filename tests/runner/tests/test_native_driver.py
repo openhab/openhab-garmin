@@ -863,6 +863,9 @@ def test_the_paint_gate_skips_a_directly_shown_error_view(
     )
     driver._events = [
         (0.0, "E2E:LANGUAGE;code=eng"),
+        # The glance is a separate lifecycle view, traced before the app's
+        # main view stack; it must not be mistaken for the initial main view.
+        (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
         (0.0, "E2E:ERRORVIEW;id=UI:CONFIG;code=-"),
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
     ]
@@ -892,6 +895,7 @@ def test_the_paint_gate_restarts_an_error_view_reached_after_another_view(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
     driver._events = [
+        (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
         (0.0, "E2E:VIEW;category=sitemap;view=LoadingView;depth=1"),
         (0.0, "E2E:ERRORVIEW;id=S:JSON;code=-"),
         (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),

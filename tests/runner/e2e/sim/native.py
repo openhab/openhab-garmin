@@ -1007,18 +1007,23 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         return None
 
     def _initial_view_category(self) -> Optional[str]:
-        """Category of the first ``E2E:VIEW`` after launch, or ``None``.
+        """Category of the first non-glance ``E2E:VIEW`` after launch.
+
+        The glance is a separate process and lifecycle view
+        (``OHApp.getGlanceView()``) and is traced before the app's main view
+        stack is registered; it is not part of the glance-to-app transition, so
+        it is skipped.
 
         The paint gate exempts a directly shown error view: the configuration
-        error is the app's initial view and on a small device it can be only
-        ~1132 px from the glance (#446). An error view reached after a
+        error is the app's initial main view and on a small device it can be
+        only ~1132 px from the glance (#446). An error view reached after a
         ``LoadingView`` or a sitemap view went through the same glance-to-app
         transition as any other view, so it is gated: the stall was measured at
         749 px on ``regression/unsupported-widget``, where the painted error
         view is 8,609 px from the glance (#462).
         """
         for event in parse_lines(list(self.events())):
-            if event.event == "VIEW":
+            if event.event == "VIEW" and event.get("category") != "glance":
                 return event.get("category")
         return None
 
