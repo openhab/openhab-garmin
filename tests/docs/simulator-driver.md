@@ -2416,7 +2416,10 @@ session. That is the original "cumulative" observation, and it is not the menu
 key: it follows the session rather than the scenario, and the menu-leak guard
 cannot see it. The cause is still unexplained and tracked in #461; the candidates
 are a keyboard state left in the X server by an interrupted key sequence, or a
-grab held by a window the driver's viewable-window check does not name.
+grab held by a window the driver's viewable-window check does not name. A full
+`run --all` on a freshly restarted session completed 89 runs (~16 menu actions)
+without it, so the better correlate is the volume of menu actions (Alt chords and
+menu-bar clicks), not the scenario count or wall-clock alone.
 
 A press failure with that signature - no app event, `screen=0px`, the newest view
 a normal sitemap view, and the driver reporting that X has the simulator focused -
