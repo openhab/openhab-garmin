@@ -2402,14 +2402,32 @@ app's newest `VIEW`, not its newest `FOCUS`, is the field that says so.
 press is delivered: **17 of 17** `expect: input` presses after a driven menu
 passed - six `extended/probe-post-menu-press` runs and eleven
 `connection-wifi-offline-command` runs, all in **one** X session with no container
-restart. The earlier "cumulative menu actions in one Xvfb session" reading was
-this leak, not an accumulating X state: nothing degrades, the app is simply on
-another screen when the press arrives.
+restart. So the "cumulative menu actions" reading did not explain that
+scenario's failures; the leak did.
 
-To keep it that way, `_drive_menu` **refuses** an action that reaches the app: it
-counts `INPUT`/`SELECT` from the moment the action starts and fails with "the
-menu action ... reached the app as device input" plus the plan that was sent.
-Re-patched to `Return` on the VM, the command scenario now fails at the
+**A long-lived X session still degrades, and that is a second, separate
+condition.** On 2026-12-19, after about twenty menu-heavy runs in one four-hour
+session, the first press of the **smoke** scenarios stopped producing app events:
+`no input from 2 presses`, `screen=0px`, the app on `HomepageMenu` and focused on
+the simulator. Four of the first five scenarios of a `run --all` failed that way
+with **no menu involved**. `docker restart openhab-garmin-e2e-runner-1` restored
+delivery, and the same four smoke scenarios then passed **4/4** on the fresh
+session. That is the original "cumulative" observation, and it is not the menu
+key: it follows the session rather than the scenario, and the menu-leak guard
+cannot see it. The cause is still unexplained; the candidates are a keyboard
+state left in the X server by an interrupted key sequence, or a grab held by a
+window the driver's viewable-window check does not name.
+
+**Operational rule (scoped).** A restart between *every* menu-heavy scenario is
+not needed. For a long session - a `run --all` campaign, or a day of repeated
+runs - restart `openhab-garmin-e2e-runner-1` first. If unrelated presses start
+failing after many runs, restart and re-run the four `smoke/*` press scenarios
+before investigating the app; a fresh session is the discriminator.
+
+To keep the menu side honest, `_drive_menu` **refuses** an action that reaches
+the app: it counts `INPUT`/`SELECT` from the moment the action starts and fails
+with "the menu action ... reached the app as device input" plus the plan that was
+sent. Re-patched to `Return` on the VM, the command scenario now fails at the
 connection step itself (`INPUT x1, SELECT x1`) instead of later at a press, and
 the `KP_Enter` plan records `no app input during the action` on every action. A
 press failure also names a system view when the app's newest `VIEW` is one,
