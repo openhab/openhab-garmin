@@ -270,6 +270,11 @@ ENV_NATIVE_PAINT_GATE = "E2E_NATIVE_PAINT_GATE"
 #: "painted" and "still the glance", and it is equally unusable.
 NATIVE_BLANK_SCREEN_COLOURS = 10
 
+#: The one error view the paint gate leaves alone: the configuration error is
+#: shown directly and can be only ~1132 px from the glance on edge540 (#446).
+#: Any other error view does go through the glance-to-app transition.
+CONFIG_ERROR_ID = "UI:CONFIG"
+
 
 def _paint_gate_enabled() -> bool:
     return os.environ.get(ENV_NATIVE_PAINT_GATE, "").strip() not in ("0", "false", "no")
@@ -957,21 +962,28 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             super().wait_ready(timeout_s)
             if not _paint_gate_enabled():
                 break
-            if self._last_view_category() == "error":
-                # A configuration-error view is shown directly, not through the
+            if (
+                self._last_view_category() == "error"
+                and self._newest_error_view_id() == CONFIG_ERROR_ID
+            ):
+                # The configuration error is shown directly, not through the
                 # glance-to-app transition the gate exists for. On edge540 it
                 # differs from the glance by only ~1132 px (the screen is dark
                 # and small), so the pixel check would restart a correct run.
+                # Other error views are gated: S:JSON follows a LoadingView,
+                # and S:OFFLINE is an initial view whose painted screen is far
+                # from the glance on fenix7.
                 self._record(
-                    "paint gate: the app is on the error view, so there is no "
-                    "glance-to-app transition to gate"
+                    "paint gate: the error view is the configuration error "
+                    f"({CONFIG_ERROR_ID}), so there is no glance-to-app "
+                    "transition to gate"
                 )
                 break
             if not self._app_painted():
                 if attempt >= attempts:
                     raise DriverError(
-                        "the app is open (E2E:CONNECTION and a sitemap view) but "
-                        f"its view was not painted after {attempts} fresh "
+                        "the app is open (its trace reports a view) but that "
+                        f"view was not painted after {attempts} fresh "
                         "simulator starts: the screen still matches the glance.\n"
                         "This is the simulator's glance-to-app transition "
                         "stalling, not an input problem: no key reaches the app "
@@ -1000,6 +1012,22 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         for event in reversed(parse_lines(list(self.events()))):
             if event.event == "VIEW":
                 return event.get("category")
+        return None
+
+    def _newest_error_view_id(self) -> Optional[str]:
+        """Id of the newest ``E2E:ERRORVIEW``, or ``None`` when there is none.
+
+        The paint gate exempts only the configuration error. It is the state
+        whose painted screen can be as little as ~1132 px from the glance on a
+        small device (#446), so the pixel check would restart a correct run.
+        Every other error view is gated: ``S:JSON`` follows a ``LoadingView``
+        and the stall was measured at 749 px against 8,609 px when painted
+        (#462); ``S:OFFLINE`` is an initial view whose painted screen is far
+        from the glance on fenix7.
+        """
+        for event in reversed(parse_lines(list(self.events()))):
+            if event.event == "ERRORVIEW":
+                return event.get("id")
         return None
 
     def _app_painted(self) -> bool:
