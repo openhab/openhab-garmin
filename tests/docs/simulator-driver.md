@@ -95,10 +95,19 @@ Issue #446 measured three defects, all below the harness:
    mechanism. In a 16-run lab (two repeats of eight forms) `activate; Down;
    Return` left the app on the glance while `activate; F13; Down; Return` opened
    it; the drop survives a 3 s wait and a second activation does not re-arm it.
-   The driver consumes it with an unmapped `F13` tap before the first key after a
-   focus change (`_prime_key_delivery`). `F13` is unmapped in the Xvfb keymap;
-   `xdotool` sends it through a temporary keycode remap, and the server map is
-   restored (read back at failure: `F13=0`).
+   The driver consumes it with a primer tap before the first key after a focus
+   change (`_prime_key_delivery`). The primer is now **`Shift_L`**: it consumes
+   the same drop with no keymap change, while `F13` (the #446 lab key) is sent by
+   `xdotool` through a temporary keycode remap that makes Xvfb recompile its XKB
+   keymap on every primer - 117 compiles in one measured session.
+
+   The primer runs before **every** key, not once per press. A focus change
+   between two keys of the same press re-arms the drop: in the 2026-12-20
+   baseline, `extended/localisation-settings-menu-spa` pressed `DOWN x4`, the app
+   moved its focus three times, and `ENTER` opened the wrong frame;
+   `extended/localisation-sitemap-pol` lost the `ENTER` after the Audio focus
+   change for the same reason. Both pass on the per-key primer. The key is still
+   sent once; the primer is not a retry and `expect: input` is unchanged.
 
 1. **The launch sequence was one page-down too long.** Measured from the glance,
    the sequence is `Down` then `Return`; `Down, Down, Return` lands on a
@@ -119,6 +128,13 @@ Issue #446 measured three defects, all below the harness:
    succeeds), the server keymap is unchanged, and a forced focus transition, a
    window resize, a window move, a re-map and a window-manager restart all leave
    the screen unchanged. Only a new simulator process paints.
+
+   **The 4244-5890 px figures are not a reliable separation** (2026-12-20): the
+   launch's own `Down` scrolls the glance carousel, so an unpainted launch can
+   differ by 3,946-5,025 px, and a painted fenix7 sitemap by 5,036-5,890 px. The
+   golden guard, not the pixel gate, is what rejected such a capture on
+   `smoke/launch-and-poll`; the limitation is recorded under "The glance-to-app
+   transition sometimes never paints" and stays with #446/#451.
 
    So `wait_ready` runs a **paint gate**: it compares the post-launch screen with
    the pre-launch glance and restarts the simulator and the app when the app was
@@ -1107,10 +1123,12 @@ and app):
 | `activate; F13; wait 3 s; Down; Return` | opens: the drop is not a timing race |
 | `activate; F13; Return` | stays: the primer itself opens nothing |
 
-The native driver consumes the drop with an unmapped `F13` tap before the first key after a
-focus change (`_prime_key_delivery`). `F13` is not in the Xvfb keymap, so `xdotool` sends it
-through a temporary keycode remap and restores the server map afterwards; the map was read
-back at failure to confirm it (`F13=0`).
+The native driver consumes the drop with a `Shift_L` tap before each key after a
+focus change (`_prime_key_delivery`). `Shift_L` is mapped, so the tap needs no keycode
+remap and no XKB recompile; `E2E_NATIVE_PRIME_KEYSYM=F13` selects the #446 lab key for
+an A/B, and `E2E_NATIVE_NO_PRIME=1` disables the primer. The tap itself is not a
+device action: the measured contract is that a primer tap with no following key opens
+nothing.
 
 The drop is also why the launch used to send two page-downs: the first was always dropped,
 so two arrived as one. With the primer the launch sends the measured **one** page-down, so
@@ -1146,6 +1164,20 @@ A run must not be diagnosed while another run is using the same container: a sec
 simulator holds port 1234 and the app can connect to the wrong one, which looks exactly
 like this stall. The gate restarts the simulator, not the machine, so it covers a stall
 that is per process; a machine-wide stall fails the run with the captures attached.
+
+**The 749-vs-4244 px separation is not reliable, and this is still open (#446/#451).**
+Measured on 2026-12-20: the launch's own `Down` scrolls the glance carousel before the app
+is pushed, so an **unpainted** launch differs from the pre-launch glance by
+**3,946-5,025 px** - inside what the section above calls the painted range. Six paint-gate
+attempts on `smoke/launch-and-poll` were followed by a screen that was still the glance
+(35 ink blobs, the golden's floor is 40); a painted fenix7 sitemap was measured at
+5,036-5,890 px, so a pixel threshold cannot separate the two states either. The
+**golden guard** is what rejected the capture, and the scenario failed honestly. Raising
+the gate's floor to the painted value rejects genuine fenix7 paints; a view-aware floor
+does not separate them either. The gate remains as it is, the limitation is recorded here,
+and a green campaign still starts from a fresh runner. This is not the #461 session
+degradation: the app had opened (its trace reports the view and `FOCUS`), and a
+container restart does not change it.
 
 The two builds are not interchangeable here, so the keysym set lives per driver
 (`_proven_keysym`): the native driver widens it, Wine's keeps its two, and neither claims a
@@ -2425,27 +2457,81 @@ session, the first press of the **smoke** scenarios stopped producing app events
 the simulator. Four of the first five scenarios of a `run --all` failed that way
 with **no menu involved**. `docker restart openhab-garmin-e2e-runner-1` restored
 delivery, and the same four smoke scenarios then passed **4/4** on the fresh
-session. That is the original "cumulative" observation, and it is not the menu
-key: it follows the session rather than the scenario, and the menu-leak guard
-cannot see it. The cause is still unexplained and tracked in #461; the candidates
-are a keyboard state left in the X server by an interrupted key sequence, or a
-grab held by a window the driver's viewable-window check does not name. A full
-`run --all` on a freshly restarted session completed 89 runs (~16 menu actions)
-without it, so the better correlate is the volume of menu actions (Alt chords and
-menu-bar clicks), not the scenario count or wall-clock alone.
+session. It follows the session rather than the scenario, and the menu-leak guard
+cannot see it.
+
+**What was instrumented, and what it measured (#461).** A read-only X observer
+was run alongside the scenarios for the whole session. It sampled, every few
+seconds, the window tree (mapped, unmapped and override-redirect), the Xvfb
+process (own fds, RSS, threads), the container cgroup memory and OOM state, the
+process table (simulators, `monkeydo`, zombies), `XGetInputFocus` and
+`_NET_ACTIVE_WINDOW`, `XQueryKeymap` (held keys), the full core keymap and the
+modifier map, a pointer button mask, and whether a core keyboard grab could be
+taken. It also selected key events on every window, and a second observer logged
+XInput2 raw key events, which are delivered regardless of grabs.
+
+- **120 menu actions in one simulator process** (30 Wi-Fi ↔ BLE cycles, a
+  measured `expect: input` press after each): every press was delivered. One
+  first attempt was lost and the driver's existing single retry delivered it;
+  that is the #446 first-key drop, not this condition.
+- **156 menu actions across 13 fresh simulator processes** on the same display
+  (13 × three cycles, the shape of a menu-heavy session): all 13 runs passed, in
+  a session already more than two hours old and carrying about 300 cumulative
+  menu actions.
+- **No resource grew monotonically.** The window tree stayed at 19 windows idle
+  and 116 with the app (the menu popups are created once and reused); Xvfb kept
+  11–13 fds and 40–59 MB RSS; the container stayed around 400 MB of the 3.9 GB
+  VM with 1.7 GB available and no OOM line in the kernel log; the keymap and
+  modifier-map hashes never changed; `XQueryKeymap` showed only the transient
+  held keys of the action being driven, never a stuck modifier; a core keyboard
+  grab was free whenever it was sampled outside an action.
+- **The keys reach the X server.** Raw XI2 events recorded every key, including
+  the XTEST synthetic ones. Ordinary clients cannot see keys while the simulator
+  holds the keyboard grab it takes when focused, which is expected and is why a
+  second client is not evidence either way.
+
+So no leak of windows, clients, fds, memory or keymap was found, and this
+observer did not reproduce the degradation by menu volume, simulator launches or
+age inside those limits. The trigger remains unidentified session state; a
+container restart is measured to clear it. It is tracked in #461, not hidden
+behind a retry.
+
+**Preventive reset, between scenarios.** `e2e run` counts menu actions and
+simulator launches in a state file keyed to the pid and start time of the Xvfb
+serving `DISPLAY`, so a day of repeated runs in one container is measured as one
+session. Before each scenario it compares those counters and the X server's age
+with `E2E_SESSION_MENU_LIMIT` (default 60) and `E2E_SESSION_MINUTE_LIMIT`
+(default 45; `E2E_SESSION_RESET=0` disables both). When a proxy fires, it stops
+stray simulator processes, openbox and Xvfb, starts Xvfb and openbox again with
+the argv they were running with, waits for the display and the window manager,
+sweats the counters and continues with the next scenario. A campaign therefore
+crosses a two-hour boundary without ever interrupting a running scenario.
+
+The defaults sit below every measured failure point (about 150 menu actions,
+about 100 minutes, about 58 scenarios in the 2026-12-20 campaign) and above a
+clean `run --all`, which drives about 18 menu actions: a clean campaign resets
+only on the age proxy, twice in about two hours, for a few seconds each.
+
+The reset is a **prevention**, never a retry. `expect: input` is unchanged, a
+lost press still fails, and no sleep was added. The campaign summary always says
+whether a reset happened and where: `maintenance:` lines on the console,
+`## Session maintenance` in `summary.md`, and a `maintenance` block (events plus
+final counters) in `report.json`. A reset that cannot complete stops the run with
+a configuration error instead of leaving the next press to be misread as an app
+defect.
 
 A press failure with that signature - no app event, `screen=0px`, the newest view
 a normal sitemap view, and the driver reporting that X has the simulator focused -
-now says so and points at #461, so the campaign summary cannot read as four app
-regressions. It stays a **failure**: a retry would hide the session state.
+still names #461 in its message, so the campaign summary cannot read as an app
+regression. It stays a **failure**.
 
-**Operational rule (scoped).** A restart between _every_ menu-heavy scenario is
-not needed. Start a long session - a `run --all` campaign, or a day of repeated
-runs - from a freshly restarted `openhab-garmin-e2e-runner-1`. If unrelated
-presses start failing after many runs, restart and re-run the four `smoke/*`
-press scenarios before investigating the app; a fresh session is the
-discriminator. The campaign procedure records the same rule
-(tests/docs/scenarios.md, "Start a full campaign from a restarted runner").
+**Operational rule.** Start a campaign from a freshly restarted
+`openhab-garmin-e2e-runner-1`, so the counters and the session start together and
+the first reset is a real 45 minutes in. If unrelated presses still fail with
+this signature, restart the runner and re-run the four `smoke/*` press scenarios
+before investigating the app; a fresh session is the discriminator. The campaign
+procedure records the same rule (tests/docs/scenarios.md, "Start a full campaign
+from a restarted runner").
 
 To keep the menu side honest, `_drive_menu` **refuses** an action that reaches
 the app: it counts `INPUT`/`SELECT` from the moment the action starts and fails

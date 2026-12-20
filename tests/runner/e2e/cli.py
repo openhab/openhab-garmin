@@ -41,6 +41,7 @@ from . import fixtures as fixtures_module
 from . import health as health_module
 from . import network as network_module
 from . import reporting as reporting_module
+from . import session as session_module
 from .build import (
     BuildError,
     PROFILE_WATCH_APP,
@@ -470,6 +471,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     artifacts = _artifacts_dir(args)
     goldens = _goldens_dir(args)
     report = Report()
+    report.maintenance_applies = driver_name == "native" and not dry_run
     built: Dict[Path, Path] = {}
 
     environment_before, environment_after = _environment_window(dry_run)
@@ -481,8 +483,47 @@ def _cmd_run(args: argparse.Namespace) -> int:
     else:
         key_context = _developer_key(artifacts, args)
 
+    aborted = False
     with key_context as developer_key:
         for scenario in scenarios:
+            if driver_name == "native" and not dry_run:
+                decision = session_module.reset_decision()
+                if decision is not None:
+                    try:
+                        outcome = session_module.restart_x_session(decision=decision)
+                    except session_module.SessionError as error:
+                        print(
+                            "error: the X session reset before "
+                            f"{scenario.scenario_id} failed: {error}",
+                            file=sys.stderr,
+                        )
+                        report.add_maintenance(
+                            reporting_module.MaintenanceEvent(
+                                before_scenario=scenario.scenario_id,
+                                reason=decision.reason,
+                                detail=str(error),
+                                menu_actions=decision.menu_actions,
+                                simulator_starts=decision.simulator_starts,
+                                session_minutes=decision.session_minutes,
+                                ok=False,
+                            )
+                        )
+                        # A reset that did not happen is not a slow start: the
+                        # display may still be degraded, and running on would
+                        # attribute the next lost press to the app.
+                        aborted = True
+                        break
+                    print(f"maintenance: {outcome.describe()}")
+                    report.add_maintenance(
+                        reporting_module.MaintenanceEvent(
+                            before_scenario=scenario.scenario_id,
+                            reason=decision.reason,
+                            detail=outcome.describe(),
+                            menu_actions=decision.menu_actions,
+                            simulator_starts=decision.simulator_starts,
+                            session_minutes=decision.session_minutes,
+                        )
+                    )
             device = _device_for(scenario, args)
             # The scenario's sitemap and the harness's shim URL win over the
             # fixture defaults, and the cache key is computed from the composed
@@ -566,9 +607,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
     for line in report.environment.render_lines():
         print(line)
 
+    final_counters = session_module.counters()
+    if final_counters.identity is not None:
+        report.session_final = final_counters.to_document()
+
     written = report.write_artifacts(artifacts)
     print(report.profiles_summary())
     print(report.unverified_summary())
+    for line in report.maintenance_summary():
+        print(line)
     for name, path in written.items():
         print(f"{name}: {path}")
 
@@ -590,11 +637,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "profiles": report.profiles(),
                 "unverified_scope": report.unverified_scope(),
                 "environment": report.environment_document(),
-                "exit_code": report.exit_code,
+                "maintenance": report.maintenance_document(),
+                "exit_code": EXIT_CONFIG if aborted else report.exit_code,
                 "results": [result.to_document() for result in report.results],
             }
         )
 
+    if aborted:
+        # The display could not be reset when the proxy said it had to be.
+        # Stop with a configuration error instead of attributing the next
+        # press loss to the app (#461).
+        return EXIT_CONFIG
     return report.exit_code
 
 

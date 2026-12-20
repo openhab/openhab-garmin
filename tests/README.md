@@ -338,17 +338,27 @@ with the observed and expected versions instead of skipping. `run --profile dev`
 asserts the profile rather than selecting it, and fails with the served runtime
 version and the start command when the stack is the other one.
 
-**Start a full campaign from a restarted runner.** The native driver's X session
-degrades over a long life: after about twenty menu-heavy runs in one four-hour
-session, the first press of four _smoke_ scenarios produced no app event and no
-pixel change while the app was on a normal sitemap view and the simulator window
-was focused, with no menu involved; `docker restart
-openhab-garmin-e2e-runner-1` restored delivery and the same four passed 4/4.
-Restart the runner before `run --all`, and if a smoke press scenario fails with
-that signature, treat the campaign's other failures as unproven: restart and
-re-run. The failure message names the signature itself (#461); the mechanism is
-described in
-[simulator-driver.md](docs/simulator-driver.md#input-after-the-simulators-own-menu).
+**Start a full campaign from a restarted runner, and let the harness reset the
+display.** The native driver's X session degrades over a long life: presses stop
+producing app events while the app is painted on a normal sitemap view and X
+reports the simulator focused, with no menu involved; `docker restart
+openhab-garmin-e2e-runner-1` restored delivery. Since #461 the harness measures
+the two proxies that correlate with the failure - menu actions since the last
+reset, and X server age - and, **between scenarios**, restarts Xvfb, the window
+manager and any stray simulator process before a scenario rather than letting the
+session reach the degraded state. The proxies default to 60 menu actions and 45
+minutes and are overridable with `E2E_SESSION_MENU_LIMIT`,
+`E2E_SESSION_MINUTE_LIMIT` and `E2E_SESSION_RESET=0`. The campaign summary always
+says whether a reset happened and, if so, before which scenario
+(`maintenance:` lines in the console, `## Session maintenance` in
+`summary.md`, `maintenance` in `report.json`).
+
+A reset is a **prevention**, not a retry: `expect: input` is unchanged, a lost
+press still fails the scenario, and no sleep was added. If a press still fails
+with this signature, treat the campaign's other failures as unproven: restart
+the runner and re-run. The failure message names the signature itself (#461);
+the measurements and the limits of the reproduction are in
+[simulator-driver.md](docs/simulator-driver.md#a-long-lived-x-session-still-degrades-and-that-is-a-second-separate-condition).
 
 **Rebuild the runner image after changing `runner/entrypoint.sh` or
 `runner/Dockerfile`.** The entrypoint is baked into the image while the harness

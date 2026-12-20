@@ -202,6 +202,47 @@ it under the profile line. `coverage.md` still describes what the suite covers
 when both profiles have run; the run summary describes what _this_ pass actually
 exercised, and the two must not be confused.
 
+### Start a full campaign from a restarted runner
+
+The native driver's display degrades over a long session: presses stop producing
+app events while the app is painted on a normal sitemap view and X reports the
+simulator focused, with no menu involved; `docker restart
+openhab-garmin-e2e-runner-1` clears it (#461). Start a campaign from a freshly
+restarted runner so the X session, the session counters and the first scenario
+begin together:
+
+```bash
+docker restart openhab-garmin-e2e-runner-1
+until docker inspect -f '{{.State.Health.Status}}' \
+  openhab-garmin-e2e-runner-1 | grep -q healthy; do sleep 2; done
+python -m e2e run --all
+```
+
+The harness then protects the session itself. It counts menu actions and
+simulator launches in `/tmp/e2e-session-state.json`, keyed to the Xvfb process
+serving `DISPLAY`, and before each scenario compares them and the X server's age
+with `E2E_SESSION_MENU_LIMIT` (default 60) and `E2E_SESSION_MINUTE_LIMIT`
+(default 45). When a proxy fires it restarts **Xvfb, openbox and any stray
+simulator process** - not the container - and continues with the next scenario.
+`E2E_SESSION_RESET=0` disables the reset; `E2E_SESSION_STATE` moves the counter
+file.
+
+The campaign summary always says whether a reset happened and where:
+
+```text
+maintenance: X session restarted before extended/localisation-settings-menu-deu:
+  63 menu actions since the last reset, 21 simulator starts, session age 47 min.
+  Xvfb 15 -> 2311, window manager openbox, windows 1 -> 1.
+```
+
+The same events are in `summary.md` under `## Session maintenance` and in
+`report.json` under `maintenance`, with the final counters even when no reset was
+needed. A reset that fails stops the run with exit code 2: continuing would let
+the next lost press look like an app defect. A reset is prevention only - a
+press that still fails is reported, not retried - and the measurements behind the
+limits are in
+[simulator-driver.md](simulator-driver.md#a-long-lived-x-session-still-degrades-and-that-is-a-second-separate-condition).
+
 ## Build profiles: the glance and widget modes are not covered
 
 Scenarios are compiled with the `watch-app` profile by default. The app is a

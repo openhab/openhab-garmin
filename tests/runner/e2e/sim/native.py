@@ -68,6 +68,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .. import session
 from ..sdk import require_native_simulator
 from ..trace import parse_line, parse_lines
 from .base import Button, CONNECTION_TRACE_MODES, DriverError
@@ -232,22 +233,30 @@ DEFAULT_CLICK_WINDOW = "top"
 #: is an experiment, not a default.
 ENV_NATIVE_FOCUS_CLICK = "E2E_NATIVE_FOCUS_CLICK"
 
-#: The unmapped keysym the driver taps to consume the key event the simulator
-#: drops after its window gains focus. F13 is the conventional spare key: it has
-#: no device binding and no simulator accelerator, and the measured contract
-#: (`smoke/input-delivery-first-press` and the lab at #446) is that a tap of it
-#: changes nothing and opens nothing.
-NATIVE_PRIME_KEYSYM = "F13"
+#: The keysym the driver taps to consume the key event the simulator drops after
+#: its window gains focus.
+#:
+#: #446 measured the drop with `F13`, an unmapped spare key that has no device
+#: binding and no simulator accelerator.  `F13` is sent by `xdotool` through a
+#: **temporary keymap remap**, which makes Xvfb recompile its XKB keymap on every
+#: primer.  Measured on the VM (2026-12-20), a menu- and press-heavy session
+#: logged 117 of those compiles, and the remap is the only thing a primer does
+#: that is visible to every client on the display - the kind of session state
+#: #461 tracks.  `Shift_L` consumes the same dropped key event with no keymap
+#: change, and the measurement recorded in `simulator-driver.md` has it working:
+#: 3/3 `smoke/input-delivery-first-press` and 2/2
+#: `extended/localisation-settings-menu-eng`.  It is the default now; `F13`
+#: stays available through `E2E_NATIVE_PRIME_KEYSYM=F13` for an A/B.
+NATIVE_PRIME_KEYSYM = "Shift_L"
 
 #: Measurement switch: ``1`` disables the primer so the same head can be run with
 #: and without it. The primer is the default because the drop is measured and
 #: deterministic (see ``_prime_key_delivery``).
 ENV_NATIVE_NO_PRIME = "E2E_NATIVE_NO_PRIME"
 
-#: Measurement switch: the keysym the primer taps. The default is the canonical
-#: spare key; an override exists because an unmapped keysym is sent by a
-#: temporary keycode remap, and a build whose toolkit caches the keymap may need
-#: a mapped one instead.
+#: Measurement switch: the keysym the primer taps. The default is `Shift_L`,
+#: which needs no keymap remap; `F13` (the #446 lab) and any other keysym can be
+#: compared with this override.
 ENV_NATIVE_PRIME_KEYSYM = "E2E_NATIVE_PRIME_KEYSYM"
 
 #: How many fresh simulator starts the paint gate allows before it fails. The
@@ -635,10 +644,15 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         nothing. The drop is not a timing race: it survives a 3 s wait and a
         second ``windowactivate`` does not re-arm it.
 
-        Consuming it with an unmapped tap makes the *next* key deterministic, which
+        Consuming it with a primer tap makes the *next* key deterministic, which
         is what every press needs. It also makes the launch sequence honest: from
         the glance the measured sequence is **one** page-down then select, and the
         old two only worked because the drop silently removed the first.
+
+        The primer runs before **every** key, not once per press: a focus change
+        between two keys of the same press re-arms the drop, which is how a
+        `DOWN x4` moved the focus only three times in the 2026-12-20 baseline.
+        It remains a no-op unless the focus actually changed.
 
         A no-op switch disables this for A/B measurement only; without the drop
         the following key is the one that disappears, so it is not a fix. Failure
@@ -656,7 +670,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         focus = self._window_focus()
         if focus is not None and focus == self._primed_focus:
             # The focus target has not changed since the last primer, so the drop
-            # is not armed and a second F13 would only be noise.
+            # is not armed and a second primer would only be noise.
             return
         primer = (
             os.environ.get(ENV_NATIVE_PRIME_KEYSYM, "").strip() or NATIVE_PRIME_KEYSYM
@@ -676,9 +690,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         if not self._prime_logged:
             self._prime_logged = True
             self._record(
-                f"primed the key path with an unmapped {primer} tap "
+                f"primed the key path with a {primer} tap "
                 "before the first key: this window drops the first key event it "
-                "receives after a focus change"
+                "receives after a focus change (Shift_L by default, so the tap "
+                "needs no temporary keymap remap)"
             )
     provisions_language: bool = True
 
@@ -910,6 +925,7 @@ class NativeSimulatorDriver(WineSimulatorDriver):
             stderr=subprocess.STDOUT,
             env=self._env(),
         )
+        session.record_simulator_start()
         self._record(
             f"simulator PID {self._simulator_process.pid}: {binary} "
             "(native GTK build, no Wine, run in place)"
@@ -1009,9 +1025,14 @@ class NativeSimulatorDriver(WineSimulatorDriver):
 
     def _last_view_category(self) -> Optional[str]:
         """Category of the newest ``E2E:VIEW``, or ``None`` when there is none."""
+        view = self._newest_view()
+        return view.get("category") if view is not None else None
+
+    def _newest_view(self):  # type: ignore[no-untyped-def]
+        """The newest ``E2E:VIEW`` event, or ``None`` when there is none."""
         for event in reversed(parse_lines(list(self.events()))):
             if event.event == "VIEW":
-                return event.get("category")
+                return event
         return None
 
     def _newest_error_view_id(self) -> Optional[str]:
@@ -1881,6 +1902,10 @@ class NativeSimulatorDriver(WineSimulatorDriver):
         key in a later step.
         """
         started = time.monotonic()
+        # Count the action for the session proxy *before* it can fail: the keys
+        # are about to be sent either way, and a menu action that leaves a popup
+        # behind is exactly the kind this count must not under-report (#461).
+        session.record_menu_action()
         keys = menu_key_plan(selection)
         mnemonic, arrows = keys[0], keys[1:]
         entry, baseline = self._ensure_clean_menu_state(
