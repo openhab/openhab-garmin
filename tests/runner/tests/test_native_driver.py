@@ -729,10 +729,16 @@ def test_the_native_press_primes_before_the_first_key(
     assert calls == ["focus", "prime", "keys"]
 
 
-def test_the_primer_taps_an_unmapped_key_once_per_focus_target(
+def test_the_primer_taps_the_default_key_once_per_focus_target(
     tmp_path: Path,
 ) -> None:
-    """F13 is canonical, and it is sent once until the focus target changes."""
+    """The default primer is sent once until the focus target changes.
+
+    The default is `Shift_L` (a mapped key, so no keymap remap); `F13` is the
+    #446 lab key and is still selectable through the environment.
+    """
+    from e2e.sim.native import NATIVE_PRIME_KEYSYM
+
     driver = create_driver(
         "native", layout=_layout(tmp_path), artifact_dir=tmp_path / "artifacts"
     )
@@ -753,15 +759,15 @@ def test_the_primer_taps_an_unmapped_key_once_per_focus_target(
 
     driver._prime_key_delivery("42")
     driver._prime_key_delivery("42")
-    assert [c for c in commands if c[-1] == "F13"] == [
-        ["xdotool", "key", "--clearmodifiers", "F13"]
+    assert [c for c in commands if c[-1] == NATIVE_PRIME_KEYSYM] == [
+        ["xdotool", "key", "--clearmodifiers", NATIVE_PRIME_KEYSYM]
     ], "the same focus target is primed once"
 
     run.focus = "43"
     driver._prime_key_delivery("43")
-    assert [c for c in commands if c[-1] == "F13"] == [
-        ["xdotool", "key", "--clearmodifiers", "F13"],
-        ["xdotool", "key", "--clearmodifiers", "F13"],
+    assert [c for c in commands if c[-1] == NATIVE_PRIME_KEYSYM] == [
+        ["xdotool", "key", "--clearmodifiers", NATIVE_PRIME_KEYSYM],
+        ["xdotool", "key", "--clearmodifiers", NATIVE_PRIME_KEYSYM],
     ], "a new focus target is primed again"
     log = driver._log_path.read_text(encoding="utf-8")
     assert log.count("drops the first key event") == 1, "logged once, not per key"
@@ -815,7 +821,7 @@ def test_the_paint_gate_restarts_a_stalled_launch(
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     painted = [False, True]
     restarts: list = []
-    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: painted.pop(0))
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -857,7 +863,7 @@ def test_the_paint_gate_skips_the_configuration_error_view(
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     restarts: list = []
     monkeypatch.setattr(driver, "_last_view_category", lambda: "error")
-    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: False)
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -890,7 +896,7 @@ def test_the_paint_gate_restarts_an_error_view_that_is_not_the_configuration_err
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     painted = [False, True]
     restarts: list = []
-    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: painted.pop(0))
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -921,7 +927,7 @@ def test_the_paint_gate_restarts_an_offline_initial_error_view(
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     painted = [False, True]
     restarts: list = []
-    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: painted.pop(0))
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -946,7 +952,7 @@ def test_the_paint_gate_fails_after_its_attempts(
 
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     restarts: list = []
-    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: False)
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -965,7 +971,7 @@ def test_the_paint_gate_can_be_disabled_for_measurement(
 
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     restarts: list = []
-    monkeypatch.setattr(driver, "_app_painted", lambda: False)
+    monkeypatch.setattr(driver, "_app_painted", lambda *args: False)
     monkeypatch.setattr(
         driver, "_restart_for_paint_gate", lambda: restarts.append(1)
     )
@@ -1000,6 +1006,9 @@ def test_the_paint_gate_measures_the_screen_against_the_prelaunch_glance(
 
     monkeypatch.setattr(driver, "pixel_difference", lambda a, b: None)
     assert driver._app_painted() is True, "an unmeasurable screen is not restarted"
+
+
+# -- the app is stopped with its whole process tree ---------------------------
 
 
 def test_the_paint_gate_measurement_is_exposed_for_the_golden_guards(

@@ -139,7 +139,7 @@ OPENBOX_RC
     openbox --config-file "$openbox_rc" --sync --sm-disable >/tmp/openbox.log 2>&1 &
     wm_ready=false
     for _ in $(seq 1 40); do
-        if wmctrl -m 2>/dev/null | grep -q '^Name: openbox'; then
+        if wmctrl -m 2>/dev/null | grep -qi '^Name: openbox'; then
             wm_ready=true
             break
         fi

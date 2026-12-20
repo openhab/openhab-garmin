@@ -48,6 +48,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -109,6 +110,10 @@ DEFAULT_STARTUP_TIMEOUT = 120.0
 DEFAULT_READY_TIMEOUT = 300.0
 #: Delay between repeated xdotool events, so the app can process each one.
 DEFAULT_KEY_DELAY_MS = 150
+#: Grace periods when stopping the app's whole process group (see
+#: ``WineSimulatorDriver._stop_process_group``).
+APP_GROUP_TERM_WAIT_S = 8.0
+APP_GROUP_KILL_WAIT_S = 4.0
 #: How long a declared ``isHold`` key stays pressed.
 HOLD_MS = 900
 #: Pause after focusing and before the key, as in the verified manual command
@@ -1587,6 +1592,34 @@ def tail(lines: Sequence[str], limit: int = 12) -> str:
     """The last ``limit`` non-empty lines, for an error message."""
     kept = [line for line in lines if line.strip()][-limit:]
     return "\n".join(f"  {line}" for line in kept) if kept else "  <no output>"
+
+
+def _group_members(group: int) -> List[int]:
+    """Every live process whose process-group id is ``group`` (Linux ``/proc``)."""
+    members: List[int] = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return members
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            text = Path(f"/proc/{entry}/stat").read_text(errors="replace")
+        except OSError:
+            continue
+        # Fields after the last ')': state (field 3), ppid (4), pgrp (5).
+        fields = text.rpartition(")")[2].split()
+        try:
+            if fields and fields[0] == "Z":
+                # A zombie is dead; its PID lingers until the reaper runs, and
+                # counting it would make a correctly stopped group look alive.
+                continue
+            if int(fields[2]) == group:
+                members.append(int(entry))
+        except (IndexError, ValueError):
+            continue
+    return members
 
 
 # ---------------------------------------------------------------------------
@@ -3178,6 +3211,16 @@ class WineSimulatorDriver(SimulatorDriver):
         for _ in range(max(1, int(count))):
             self._focus_window(window)
             time.sleep(FOCUS_SETTLE_S)
+            # A focus change between two keys of the same press re-arms the
+            # dropped-first-key state.  The primer used to run once per press,
+            # so a press with count > 1 could lose its first key after such a
+            # change: measured in the 2026-12-20 baseline as
+            # `localisation-settings-menu-spa` pressing DOWN x4, moving the
+            # focus three times and then selecting the wrong frame.  Priming per
+            # key is a no-op unless the focus actually changed, and it is not a
+            # retry: the key is still sent exactly once and the step's own
+            # assertion decides the result.
+            self._prime_key_delivery(window)
             if hold:
                 down = xdotool_keydown_command(keysym)
                 up = xdotool_keyup_command(keysym)
@@ -4163,6 +4206,12 @@ class WineSimulatorDriver(SimulatorDriver):
             text=True,
             bufsize=1,
             env=self._env(),
+            # `monkeydo` is a bash wrapper that runs the Java app as a child.
+            # Killing only the wrapper leaves the JVM behind (measured: an
+            # orphaned MonkeyDoDeux, 22 threads and 60 MB, still alive 53 minutes
+            # later, PPID 1).  A dedicated process group lets stop() take the
+            # whole tree, so a long session does not accumulate app processes.
+            start_new_session=os.name == "posix",
         )
         self._record(
             f"app PID {self._app_process.pid}: {shlex.join(command)}"
@@ -4188,7 +4237,10 @@ class WineSimulatorDriver(SimulatorDriver):
                     pass
 
     def _stop_app(self) -> None:
-        self._terminate(self._app_process, "app")
+        process = self._app_process
+        if process is not None and os.name == "posix":
+            self._stop_process_group(process)
+        self._terminate(process, "app")
         self._app_process = None
         if self._app_thread is not None:
             self._app_thread.join(timeout=3)
@@ -4199,6 +4251,67 @@ class WineSimulatorDriver(SimulatorDriver):
             except OSError:
                 pass
             self._console_handle = None
+
+    def _stop_process_group(self, process: subprocess.Popen) -> None:
+        """Stop the app's whole process group, not just the wrapper.
+
+        ``monkeydo`` runs the Java app as a child of a bash script, so
+        terminating the PID the driver started leaves MonkeyDoDeux running. The
+        leak is visible in ``ps`` as a ``java ... MonkeyDoDeux`` process with
+        PPID 1 and no socket; it keeps a console pipe and 60 MB of RSS for the
+        life of the container. Several of them in one long session are exactly
+        the kind of state #461 cannot afford to carry, and one was measured
+        still alive 53 minutes after its scenario passed.
+
+        The group is signalled with SIGTERM first, and SIGKILL is sent only if a
+        member is still alive after the grace period. Anything that goes wrong
+        is recorded, never raised: shutdown must not mask the real result.
+        """
+        pid = process.pid
+        try:
+            group = os.getpgid(pid)
+        except OSError:
+            # Already gone; `_terminate` records the exit code.
+            return
+        if group == os.getpgrp():
+            # Never signal the harness's own group: a driver that was not
+            # started in a new session must not take the runner down with it.
+            self._record(
+                f"app PID {pid} shares the harness process group; not killing "
+                "the group (no orphan sweep for this run)"
+            )
+            return
+        members = _group_members(group)
+        try:
+            os.killpg(group, signal.SIGTERM)
+        except OSError as error:
+            self._record(f"warning: could not signal app group {group}: {error}")
+            return
+        deadline = time.monotonic() + APP_GROUP_TERM_WAIT_S
+        while time.monotonic() < deadline:
+            if not _group_members(group):
+                self._record(
+                    f"stopped app process group {group} "
+                    f"({len(members)} process(es) at the first signal)"
+                )
+                return
+            time.sleep(0.1)
+        remaining = _group_members(group)
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except OSError as error:
+            self._record(
+                f"warning: app group {group} still has {remaining} and could "
+                f"not be killed: {error}"
+            )
+            return
+        deadline = time.monotonic() + APP_GROUP_KILL_WAIT_S
+        while time.monotonic() < deadline and _group_members(group):
+            time.sleep(0.1)
+        self._record(
+            f"stopped app process group {group}: {len(members)} process(es) at "
+            f"the first signal, {_group_members(group) or 'none'} left"
+        )
 
     def _wait_for_startup(self, timeout_s: float) -> List[TraceEvent]:
         timeout = timeout_s if timeout_s > 0 else DEFAULT_READY_TIMEOUT

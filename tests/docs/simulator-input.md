@@ -28,10 +28,16 @@ forms, each on a fresh simulator and app:
 
 So the measured launch sequence from the glance is **one** DOWN then SELECT; the
 old two only worked because the first was always dropped. The native driver
-consumes the drop with an unmapped `F13` tap before the first key after a focus
-change, and sends one page-down. `tests/docs/simulator-driver.md` has the driver
-details and the second #446 finding, the glance-to-app transition that sometimes
-never paints and is covered by the paint gate.
+consumes the drop with a primer tap before **each** key following a focus change
+(a change between two keys of one press re-arms it, measured on
+`localisation-settings-menu` and `localisation-sitemap` in the 2026-12-20
+baseline), and sends one page-down. The primer is `Shift_L` by default: it costs
+no keymap remap, unlike the `F13` the #446 lab used, which `xdotool` sends
+through a temporary keycode remap that makes Xvfb recompile its keymap on every
+tap. `E2E_NATIVE_PRIME_KEYSYM=F13` reproduces the lab form.
+`tests/docs/simulator-driver.md` has the driver details and the second #446
+finding, the glance-to-app transition that sometimes never paints and is covered
+by the paint gate.
 
 The older measurements below are kept because they still describe what the
 environment can do; the "nondeterministic input" reading of them was the missing

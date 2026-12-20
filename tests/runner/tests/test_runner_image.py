@@ -227,7 +227,9 @@ def test_entrypoint_starts_a_window_manager_before_staging_the_sdk() -> None:
     assert wm < text.index("staging the Connect IQ SDK:")
     assert "<decor>no</decor>" in text
     assert "<maximized>no</maximized>" in text
-    assert 'wmctrl -m 2>/dev/null | grep -q \'^Name: openbox\'' in text
+    # `wmctrl -m` prints `Name: Openbox`; the check must ignore case, or it
+    # warns on every start about a WM that is running (measured: PID 26).
+    assert "wmctrl -m 2>/dev/null | grep -qi '^Name: openbox'" in text
     # A WM that never takes the root is a warning, not a dead runner: the driver
     # records the missing WM and the guard fails the menu step instead.
     assert "warning: openbox did not take the root window" in text

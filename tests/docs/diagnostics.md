@@ -193,6 +193,23 @@ example:
 Note `"health": "healthy"` and `"oom_killed": false` next to two OOM kills: that
 is the incident from the introduction, recorded in the artifact.
 
+### Session maintenance
+
+A native run also records the preventive X session resets it performed (#461) in
+the same three summary formats:
+
+| Artifact | Content |
+| --- | --- |
+| `report.json` | a `maintenance` object: one event per reset (`before_scenario`, `reason`, counters, `ok`) plus the final session counters |
+| `summary.md` | a `## Session maintenance` section, or one line saying no reset was needed |
+| console | a `maintenance:` line for each reset, or one saying none was needed and the final counters |
+
+The counters are menu actions and simulator launches since the last reset, keyed
+to the Xvfb process serving `DISPLAY`, so they measure the session rather than
+the process that happens to be running. A failed reset is an event with
+`"ok": false` and stops the run with exit code `2`; the counters and the rule are
+in [simulator-driver.md](simulator-driver.md#a-long-lived-x-session-still-degrades-and-that-is-a-second-separate-condition).
+
 ### Verdicts
 
 | Verdict | Meaning | Exit code |

@@ -53,6 +53,21 @@ def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat(timespec="seconds")
 
 
+def _counter_note(counters: Optional[Mapping[str, object]]) -> str:
+    """A parenthetical for the summary, or an empty string when unmeasured."""
+    if not counters:
+        return ""
+    menu = counters.get("menu_actions")
+    if menu is None:
+        return ""
+    starts = counters.get("simulator_starts")
+    resets = counters.get("resets")
+    return (
+        f" (menu actions since the last reset: {menu}, simulator starts: "
+        f"{starts}, resets: {resets})"
+    )
+
+
 @dataclass
 class StepResult:
     """Outcome of one scenario step."""
@@ -136,18 +151,137 @@ class ScenarioResult:
         }
 
 
+@dataclass
+class MaintenanceEvent:
+    """One preventive X session reset, or one that was needed and failed.
+
+    Recorded so a campaign summary names *where* the display was reset and on
+    which proxy.  A failed reset is an event too: the campaign stops rather than
+    run scenarios on a display that may still be degraded, and the summary must
+    say why.
+    """
+
+    before_scenario: str
+    reason: str
+    detail: str = ""
+    menu_actions: int = 0
+    simulator_starts: int = 0
+    session_minutes: float = 0.0
+    ok: bool = True
+
+    def describe(self) -> str:
+        result = "restarted" if self.ok else "FAILED"
+        text = (
+            f"X session {result} before {self.before_scenario}: {self.reason}; "
+            f"{self.menu_actions} menu action(s) and "
+            f"{self.simulator_starts} simulator start(s) since the last reset, "
+            f"session age {self.session_minutes:.0f} min"
+        )
+        if self.detail:
+            text += f". {self.detail}"
+        return text
+
+    def to_document(self) -> Dict[str, object]:
+        return {
+            "before_scenario": self.before_scenario,
+            "reason": self.reason,
+            "detail": self.detail,
+            "menu_actions": self.menu_actions,
+            "simulator_starts": self.simulator_starts,
+            "session_minutes": round(self.session_minutes, 1),
+            "ok": self.ok,
+        }
+
+
 class Report:
     """Collect scenario results and write the report formats."""
 
     def __init__(self) -> None:
         self.results: List[ScenarioResult] = []
         self.started_at = time.time()
+        #: Preventive X session resets, in the order they happened (#461).
+        self.maintenance: List[MaintenanceEvent] = []
+        #: True when this run's driver shares an X session the reset applies to
+        #: (the native driver on a live display).  A dry run and the Wine driver
+        #: never claim a reset decision they cannot make.
+        self.maintenance_applies = False
+        #: The session counters at the end of the run, so the summary can say
+        #: what the display ended at even when no reset was needed.
+        self.session_final: Optional[Dict[str, object]] = None
         #: Stack health for the run window; ``None`` means it was not recorded
         #: and every renderer reports that explicitly instead of claiming health.
         self.environment: Optional[EnvironmentVerdict] = None
 
     def add(self, result: ScenarioResult) -> None:
         self.results.append(result)
+
+    def add_maintenance(self, event: MaintenanceEvent) -> None:
+        self.maintenance.append(event)
+
+    def maintenance_document(self, final: Optional[Mapping[str, object]] = None) -> Dict[str, object]:
+        counters = final if final is not None else self.session_final
+        return {
+            "applicable": self.maintenance_applies,
+            "events": [event.to_document() for event in self.maintenance],
+            "final": dict(counters) if counters else None,
+        }
+
+    def maintenance_summary(self, final: Optional[Mapping[str, object]] = None) -> List[str]:
+        """Console lines: whether a reset happened, where, and the final counters."""
+        if not self.maintenance_applies and not self.maintenance:
+            return []
+        counters = final if final is not None else self.session_final
+        lines = [f"maintenance: {event.describe()}" for event in self.maintenance]
+        if not self.maintenance:
+            lines.append(
+                "maintenance: no preventive X session reset was needed"
+                + _counter_note(counters)
+            )
+        elif counters:
+            lines.append("maintenance: final counters" + _counter_note(counters))
+        return lines
+
+    def maintenance_markdown(
+        self, final: Optional[Mapping[str, object]] = None
+    ) -> List[str]:
+        """The summary section that names every preventive restart."""
+        if not self.maintenance_applies and not self.maintenance:
+            return []
+        counters = final if final is not None else self.session_final
+        lines = ["", "## Session maintenance", ""]
+        if not self.maintenance:
+            lines.append(
+                "No preventive X session reset was needed"
+                + _counter_note(counters)
+                + "."
+            )
+            return lines
+        lines += [
+            "The native driver's display is restarted between scenarios when a"
+            " measured proxy is reached (menu actions, or session age). No"
+            " scenario is ever interrupted, and a lost press is still a failure:"
+            " this only prevents the display from reaching that state (#461).",
+            "",
+            "| Before scenario | Trigger | Menu actions | Simulator starts | Session age | Result |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for event in self.maintenance:
+            result = "restarted" if event.ok else "FAILED to restart"
+            lines.append(
+                f"| {event.before_scenario} | {event.reason} | {event.menu_actions} "
+                f"| {event.simulator_starts} | {event.session_minutes:.0f} min | {result} |"
+            )
+        details = [event.detail for event in self.maintenance if event.detail]
+        if details:
+            lines += ["", "Details:", ""]
+            lines += [f"- {detail}" for detail in details]
+        if counters:
+            lines.append(
+                "Final counters: "
+                + _counter_note(counters).strip().strip("()")
+                + "."
+            )
+        return lines
 
     # -- aggregate ---------------------------------------------------------
     def counts(self) -> Dict[str, int]:
@@ -246,6 +380,7 @@ class Report:
             "profiles": self.profiles(),
             "unverified_scope": self.unverified_scope(),
             "environment": self.environment_document(),
+            "maintenance": self.maintenance_document(),
             "results": [result.to_document() for result in self.results],
         }
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -413,6 +548,8 @@ class Report:
                 + ". These are not counting as covered here, whatever the suite "
                 "covers overall."
             )
+
+        lines += self.maintenance_markdown()
 
         lines += self._environment_markdown()
 
