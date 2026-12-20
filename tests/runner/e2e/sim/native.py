@@ -270,6 +270,11 @@ ENV_NATIVE_PAINT_GATE = "E2E_NATIVE_PAINT_GATE"
 #: "painted" and "still the glance", and it is equally unusable.
 NATIVE_BLANK_SCREEN_COLOURS = 10
 
+#: The one error view the paint gate leaves alone: the configuration error is
+#: shown directly and can be only ~1132 px from the glance on edge540 (#446).
+#: Any other error view does go through the glance-to-app transition.
+CONFIG_ERROR_ID = "UI:CONFIG"
+
 
 def _paint_gate_enabled() -> bool:
     return os.environ.get(ENV_NATIVE_PAINT_GATE, "").strip() not in ("0", "false", "no")
@@ -959,16 +964,19 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 break
             if (
                 self._last_view_category() == "error"
-                and self._initial_view_category() == "error"
+                and self._newest_error_view_id() == CONFIG_ERROR_ID
             ):
-                # A configuration error is shown directly as the app's initial
-                # view, not through the glance-to-app transition the gate
-                # exists for. On edge540 it differs from the glance by only
-                # ~1132 px (the screen is dark and small), so the pixel check
-                # would restart a correct run.
+                # The configuration error is shown directly, not through the
+                # glance-to-app transition the gate exists for. On edge540 it
+                # differs from the glance by only ~1132 px (the screen is dark
+                # and small), so the pixel check would restart a correct run.
+                # Other error views are gated: S:JSON follows a LoadingView,
+                # and S:OFFLINE is an initial view whose painted screen is far
+                # from the glance on fenix7.
                 self._record(
-                    "paint gate: the error view is the app's initial view, so "
-                    "there is no glance-to-app transition to gate"
+                    "paint gate: the error view is the configuration error "
+                    f"({CONFIG_ERROR_ID}), so there is no glance-to-app "
+                    "transition to gate"
                 )
                 break
             if not self._app_painted():
@@ -1006,25 +1014,20 @@ class NativeSimulatorDriver(WineSimulatorDriver):
                 return event.get("category")
         return None
 
-    def _initial_view_category(self) -> Optional[str]:
-        """Category of the first non-glance ``E2E:VIEW`` after launch.
+    def _newest_error_view_id(self) -> Optional[str]:
+        """Id of the newest ``E2E:ERRORVIEW``, or ``None`` when there is none.
 
-        The glance is a separate process and lifecycle view
-        (``OHApp.getGlanceView()``) and is traced before the app's main view
-        stack is registered; it is not part of the glance-to-app transition, so
-        it is skipped.
-
-        The paint gate exempts a directly shown error view: the configuration
-        error is the app's initial main view and on a small device it can be
-        only ~1132 px from the glance (#446). An error view reached after a
-        ``LoadingView`` or a sitemap view went through the same glance-to-app
-        transition as any other view, so it is gated: the stall was measured at
-        749 px on ``regression/unsupported-widget``, where the painted error
-        view is 8,609 px from the glance (#462).
+        The paint gate exempts only the configuration error. It is the state
+        whose painted screen can be as little as ~1132 px from the glance on a
+        small device (#446), so the pixel check would restart a correct run.
+        Every other error view is gated: ``S:JSON`` follows a ``LoadingView``
+        and the stall was measured at 749 px against 8,609 px when painted
+        (#462); ``S:OFFLINE`` is an initial view whose painted screen is far
+        from the glance on fenix7.
         """
-        for event in parse_lines(list(self.events())):
-            if event.event == "VIEW" and event.get("category") != "glance":
-                return event.get("category")
+        for event in reversed(parse_lines(list(self.events()))):
+            if event.event == "ERRORVIEW":
+                return event.get("id")
         return None
 
     def _app_painted(self) -> bool:

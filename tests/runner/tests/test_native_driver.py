@@ -846,13 +846,13 @@ def test_a_paint_gate_restart_reapplies_the_scenario_faults(
     assert calls == [1]
 
 
-def test_the_paint_gate_skips_a_directly_shown_error_view(
+def test_the_paint_gate_skips_the_configuration_error_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """edge540's config error view differs from the glance by only ~1132 px.
 
-    The gate exists for the glance-to-app transition; an error view shown
-    directly is the documented state the scenario asserts, not a stall.
+    The gate exists for the glance-to-app transition; the configuration error
+    is the documented state shown directly, not a stall.
     """
     driver = _paint_gate_driver(tmp_path, monkeypatch)
     restarts: list = []
@@ -878,7 +878,7 @@ def test_the_paint_gate_skips_a_directly_shown_error_view(
     assert "no glance-to-app transition" in log
 
 
-def test_the_paint_gate_restarts_an_error_view_reached_after_another_view(
+def test_the_paint_gate_restarts_an_error_view_that_is_not_the_configuration_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An error after LoadingView went through the glance-to-app transition.
@@ -907,6 +907,36 @@ def test_the_paint_gate_restarts_an_error_view_reached_after_another_view(
     log = driver._log_path.read_text(encoding="utf-8")
     assert "the app is open but not painted" in log
     assert "no glance-to-app transition to gate" not in log
+
+
+def test_the_paint_gate_restarts_an_offline_initial_error_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S:OFFLINE is an initial view, but it is not the configuration error.
+
+    `extended/connection-offline-ble` starts on the offline error view. Its
+    painted screen is far from the glance on fenix7, so a launch that stays on
+    the glance is a stall the gate must restart.
+    """
+    driver = _paint_gate_driver(tmp_path, monkeypatch)
+    painted = [False, True]
+    restarts: list = []
+    monkeypatch.setattr(driver, "_app_painted", lambda: painted.pop(0))
+    monkeypatch.setattr(
+        driver, "_restart_for_paint_gate", lambda: restarts.append(1)
+    )
+    driver._events = [
+        (0.0, "E2E:VIEW;category=glance;view=GlanceSitemapView;depth=1"),
+        (0.0, "E2E:ERRORVIEW;id=S:OFFLINE;code=-"),
+        (0.0, "E2E:VIEW;category=error;view=ErrorView;depth=1"),
+    ]
+
+    driver.wait_ready(0.1)
+
+    assert restarts == [1], "only UI:CONFIG is exempt"
+    log = driver._log_path.read_text(encoding="utf-8")
+    assert "the app is open but not painted" in log
+    assert "configuration error" not in log
 
 
 def test_the_paint_gate_fails_after_its_attempts(
