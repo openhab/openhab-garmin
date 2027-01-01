@@ -186,9 +186,17 @@ echo -e "${BLUE} DONE${NOCOLOR}"
 # Copy the reduced device definitions CI vendors into the user home. The
 # compiler resolves -d <device> from there, not from the SDK; the compiler
 # itself is downloaded by ensure_sdk above and is never committed.
+#
+# The copy is deliberately narrow. $HOME/.Garmin/ConnectIQ is the same
+# directory the SDK is downloaded into (see SDK_ROOT above), so copying the
+# whole .github/ConnectIQ would merge whatever the checkout contains into the
+# SDK home: a stray Sdks/<archive>/bin/default.jungle would land next to the
+# real SDK's bin/default.jungle -- the one file monkeyc rewrites -- and would
+# add a phantom candidate to the connectiq-sdk-* lookup in tests/unit/run.
+# Only Devices is needed, and .github/ConnectIQ/* is ignored apart from it.
 echo -en "${BLUE}Copying ConnectIQ device definitions to user home ...${NOCOLOR}"
-mkdir -p "$HOME/.Garmin"
-cp -r .github/ConnectIQ "$HOME/.Garmin/"
+mkdir -p "$HOME/.Garmin/ConnectIQ"
+cp -r .github/ConnectIQ/Devices "$HOME/.Garmin/ConnectIQ/"
 echo -e "${BLUE} DONE${NOCOLOR}"
 
 # Generate the device-specific build configuration and clean it up on exit

@@ -306,7 +306,10 @@ directory (`monkeyc`, `monkeybrains.jar`, `api.db`, `api.debug.xml`, `api.mir`,
 fails with the URL in the message when the download fails (and with the actual
 digest when the archive is not the pinned one), and has no vendored fallback.
 The archive is fetched from Garmin and never redistributed by us, which is why
-this is preferable to committing the compiler.
+this is preferable to committing the compiler. The SDK home must contain only
+downloaded SDKs: `.github/ConnectIQ/Devices` is the only directory copied from
+the checkout into `$HOME/.Garmin/ConnectIQ`, and `.github/ConnectIQ/` is
+git-ignored apart from `Devices/` and `NOTICE` for that reason.
 
 Every device job downloads and verifies its own copy. There is deliberately **no
 `actions/cache`**: a pull-request-triggered workflow that writes a cache is what
