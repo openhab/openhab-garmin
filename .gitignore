@@ -4,3 +4,15 @@
 /releases
 /ci.generated.jungle
 /unit.generated.jungle
+
+# .github/ConnectIQ mirrors a Connect IQ user home (%APPDATA%\Garmin\ConnectIQ
+# on Windows, $HOME/.Garmin/ConnectIQ on Linux), so the only content this
+# repository owns there is the reduced device definition set CI compiles
+# against and the licence notice. Everything else that can appear in such a
+# home is machine-specific or licensed Garmin content that must never be
+# committed: Sdks/ holds an SDK together with the bin/default.jungle that
+# monkeyc writes, carrying an absolute devicesPath, and Fonts/ is the licensed
+# font pack. New content here has to be allowed on purpose.
+/.github/ConnectIQ/*
+!/.github/ConnectIQ/Devices/
+!/.github/ConnectIQ/NOTICE
